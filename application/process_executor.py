@@ -740,49 +740,66 @@ class ProcessWorker(QThread):
                 total_rows = sum(r["df"].shape[0] for r in results)
                 html_body = f"<p>Adjunto los resultados del proceso <b>{self.process.name}</b>.</p><p>Filas generadas: {total_rows}</p>"
 
-                if getattr(self.process, 'email_template', None):
-                    template_path = self.process.folder / self.process.email_template
+                # Prioridad 1: template HTML almacenado en BD
+                # Prioridad 2: archivo template.html en disco (compatibilidad)
+                _tpl_from_db = getattr(self.process, 'email_template_html', None)
+                _tpl_file    = getattr(self.process, 'email_template', None)
+                _tpl_folder  = self.process.folder
+
+                if _tpl_from_db:
+                    html_body = _tpl_from_db
+                    _tpl_loaded = True
+                else:
+                    _tpl_loaded = False
+
+                if not _tpl_loaded and _tpl_file and _tpl_folder:
+                    template_path = _tpl_folder / _tpl_file
                     if template_path.exists():
                         try:
                             with open(template_path, 'r', encoding='utf-8') as f:
                                 html_body = f.read()
-                            html_body = html_body.replace("{proceso_nombre}", self.process.name)
-                            html_body = html_body.replace("{fecha}", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-                            html_body = html_body.replace("{filas}", str(total_rows))
-                            
-                            # Reemplazar parámetros del proceso
-                            for param_name, param_value in record.parameters_used.items():
-                                html_body = html_body.replace(f"{{{param_name}}}", str(param_value))
-
-                            # Contraseña efectiva del proceso (ya con parámetros resueltos)
-                            _mail_password = self.export_options.get('export_password') or ''
-                            _mail_password = self._render_string(_mail_password, record.parameters_used) if _mail_password else _mail_password
-                            html_body = html_body.replace("{export_password}", _mail_password or 'Sin contraseña')
-                            
-                            # Reemplazar información de tablas
-                            # {tabla_LABEL_ruta}, {tabla_LABEL_filas}, {tabla_LABEL_nombre_archivo}, {tabla_LABEL_password}, etc.
-                            for tabla_label, info in tabla_info.items():
-                                # Sanitizar el label para usarlo en la variable
-                                safe_label = tabla_label.replace(" ", "_").replace("-", "_")
-                                html_body = html_body.replace(f"{{tabla_{safe_label}_filas}}", str(info["filas"]))
-                                html_body = html_body.replace(f"{{tabla_{safe_label}_password}}", info.get("password") or 'Sin contraseña')
-                                
-                                # Si hay múltiples rutas, usar la primera o crear una lista
-                                if info["rutas"]:
-                                    primera_ruta = info["rutas"][0]
-                                    html_body = html_body.replace(f"{{tabla_{safe_label}_ruta}}", primera_ruta.get("ruta", ""))
-                                    html_body = html_body.replace(f"{{tabla_{safe_label}_nombre_archivo}}", primera_ruta.get("nombre_archivo", ""))
-                                    html_body = html_body.replace(f"{{tabla_{safe_label}_formato}}", primera_ruta.get("formato", ""))
-                                    html_body = html_body.replace(f"{{tabla_{safe_label}_servidor}}", primera_ruta.get("servidor", ""))
-                                    html_body = html_body.replace(f"{{tabla_{safe_label}_cuenta}}", primera_ruta.get("cuenta", ""))
-                                    
-                                    # Para múltiples rutas, crear variables numeradas
-                                    for idx, ruta_info in enumerate(info["rutas"], 1):
-                                        html_body = html_body.replace(f"{{tabla_{safe_label}_ruta_{idx}}}", ruta_info.get("ruta", ""))
-                                        html_body = html_body.replace(f"{{tabla_{safe_label}_nombre_archivo_{idx}}}", ruta_info.get("nombre_archivo", ""))
-                                        html_body = html_body.replace(f"{{tabla_{safe_label}_formato_{idx}}}", ruta_info.get("formato", ""))
+                            _tpl_loaded = True
                         except Exception as exc:
                             self.log.emit(f"❌ Error leyendo plantilla de correo: {str(exc)}")
+
+                # Aplicar reemplazos de variables (tanto BD como archivo)
+                if _tpl_loaded:
+                    try:
+                        html_body = html_body.replace("{proceso_nombre}", self.process.name)
+                        html_body = html_body.replace("{fecha}", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+                        html_body = html_body.replace("{filas}", str(total_rows))
+
+                        # Reemplazar parámetros del proceso
+                        for param_name, param_value in record.parameters_used.items():
+                            html_body = html_body.replace(f"{{{param_name}}}", str(param_value))
+
+                        # Contraseña efectiva del proceso (ya con parámetros resueltos)
+                        _mail_password = self.export_options.get('export_password') or ''
+                        _mail_password = self._render_string(_mail_password, record.parameters_used) if _mail_password else _mail_password
+                        html_body = html_body.replace("{export_password}", _mail_password or 'Sin contraseña')
+
+                        # Reemplazar información de tablas
+                        # {tabla_LABEL_ruta}, {tabla_LABEL_filas}, {tabla_LABEL_nombre_archivo}, etc.
+                        for tabla_label, info in tabla_info.items():
+                            safe_label = tabla_label.replace(" ", "_").replace("-", "_")
+                            html_body = html_body.replace(f"{{tabla_{safe_label}_filas}}", str(info["filas"]))
+                            html_body = html_body.replace(f"{{tabla_{safe_label}_password}}", info.get("password") or 'Sin contraseña')
+
+                            if info["rutas"]:
+                                primera_ruta = info["rutas"][0]
+                                html_body = html_body.replace(f"{{tabla_{safe_label}_ruta}}", primera_ruta.get("ruta", ""))
+                                html_body = html_body.replace(f"{{tabla_{safe_label}_nombre_archivo}}", primera_ruta.get("nombre_archivo", ""))
+                                html_body = html_body.replace(f"{{tabla_{safe_label}_formato}}", primera_ruta.get("formato", ""))
+                                html_body = html_body.replace(f"{{tabla_{safe_label}_servidor}}", primera_ruta.get("servidor", ""))
+                                html_body = html_body.replace(f"{{tabla_{safe_label}_cuenta}}", primera_ruta.get("cuenta", ""))
+
+                                for idx, ruta_info in enumerate(info["rutas"], 1):
+                                    html_body = html_body.replace(f"{{tabla_{safe_label}_ruta_{idx}}}", ruta_info.get("ruta", ""))
+                                    html_body = html_body.replace(f"{{tabla_{safe_label}_nombre_archivo_{idx}}}", ruta_info.get("nombre_archivo", ""))
+                                    html_body = html_body.replace(f"{{tabla_{safe_label}_formato_{idx}}}", ruta_info.get("formato", ""))
+                    except Exception as exc:
+                        self.log.emit(f"❌ Error procesando plantilla de correo: {str(exc)}")
+
 
                 try:
                     self.email_sender.send_email(to_addresses, subject, html_body, exported_files)

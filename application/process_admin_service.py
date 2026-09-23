@@ -49,9 +49,12 @@ class ProcessAdminService:
         config_json: str,
         sql_text: str,
         usuario: Optional[str] = None,
+        email_template_html: Optional[str] = None,
+        create_sp: bool = True,
     ) -> tuple[bool, str]:
         """
         Valida y guarda un proceso en la BD.
+        Si create_sp=True (por defecto), crea o actualiza el SP asociado.
 
         Retorna (True, "") si todo fue bien, o (False, "mensaje de error") si no.
         """
@@ -91,6 +94,9 @@ class ProcessAdminService:
         config["description"] = descripcion
         config_json_final = json.dumps(config, ensure_ascii=False, indent=2)
 
+        # Generar nombre del SP
+        sp_name = self._repo.generate_sp_name(proceso_id) if create_sp else None
+
         try:
             self._repo.save(
                 proceso_id=proceso_id,
@@ -100,10 +106,21 @@ class ProcessAdminService:
                 config_json=config_json_final,
                 sql_text=sql_text,
                 usuario=usuario,
+                sp_name=sp_name,
+                email_template_html=email_template_html or None,
             )
-            return True, ""
         except Exception as exc:
             return False, f"Error al guardar en la base de datos: {exc}"
+
+        # Crear o actualizar el SP en BD
+        if create_sp:
+            try:
+                self._repo.create_or_alter_sp(proceso_id, sql_text)
+            except Exception as exc:
+                # No es fatal: el proceso quedó guardado, solo avisamos
+                return True, f"Proceso guardado, pero error al crear SP: {exc}"
+
+        return True, ""
 
     # ------------------------------------------------------------------
     # Activar / desactivar
@@ -130,6 +147,27 @@ class ProcessAdminService:
     def get_history(self, proceso_id: str) -> list[dict]:
         """Devuelve el historial de versiones de un proceso."""
         return self._repo.get_history(proceso_id)
+
+    # ------------------------------------------------------------------
+    # Migrar procesos existentes a SPs
+    # ------------------------------------------------------------------
+    def generate_all_sps(self) -> tuple[int, list[str]]:
+        """
+        Genera SPs para todos los procesos activos que aún no tienen sp_name.
+        Retorna (n_creados, lista_de_errores).
+        """
+        return self._repo.generate_all_sps()
+
+    def sync_from_sp(self, proceso_id: str, usuario: Optional[str] = None) -> tuple[bool, str]:
+        """
+        Sincroniza sql_text desde el SP actual en BD (editado en SSMS).
+        Retorna (True, nuevo_sql) o (False, mensaje_error).
+        """
+        return self._repo.sync_from_sp(proceso_id, usuario)
+
+    def get_sp_name(self, proceso_id: str) -> str:
+        """Devuelve el nombre del SP asociado al proceso."""
+        return self._repo.generate_sp_name(proceso_id)
 
     # ------------------------------------------------------------------
     # Migración desde archivos

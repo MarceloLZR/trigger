@@ -57,19 +57,36 @@ IF NOT EXISTS (
     WHERE object_id = OBJECT_ID(N'APP.PROCESOS') AND type = 'U'
 )
 CREATE TABLE APP.PROCESOS (
-    proceso_id     NVARCHAR(200)  NOT NULL,
-    nombre         NVARCHAR(300)  NOT NULL,
-    modulo         NVARCHAR(100)  NOT NULL,
-    descripcion    NVARCHAR(MAX)  NULL,
-    config_json    NVARCHAR(MAX)  NOT NULL,
-    sql_text       NVARCHAR(MAX)  NOT NULL,
-    activo         BIT            NOT NULL DEFAULT 1,
-    creado_por     NVARCHAR(100)  NULL,
-    creado_en      DATETIME2      NOT NULL DEFAULT GETDATE(),
-    modificado_por NVARCHAR(100)  NULL,
-    modificado_en  DATETIME2      NOT NULL DEFAULT GETDATE(),
+    proceso_id          NVARCHAR(200)  NOT NULL,
+    nombre              NVARCHAR(300)  NOT NULL,
+    modulo              NVARCHAR(100)  NOT NULL,
+    descripcion         NVARCHAR(MAX)  NULL,
+    config_json         NVARCHAR(MAX)  NOT NULL,
+    sql_text            NVARCHAR(MAX)  NOT NULL,
+    sp_name             NVARCHAR(300)  NULL,
+    email_template_html NVARCHAR(MAX)  NULL,
+    activo              BIT            NOT NULL DEFAULT 1,
+    creado_por          NVARCHAR(100)  NULL,
+    creado_en           DATETIME2      NOT NULL DEFAULT GETDATE(),
+    modificado_por      NVARCHAR(100)  NULL,
+    modificado_en       DATETIME2      NOT NULL DEFAULT GETDATE(),
     CONSTRAINT PK_PROCESOS PRIMARY KEY (proceso_id)
 );
+"""
+
+# Migración: agrega columnas nuevas si la tabla ya existía sin ellas
+_DDL_PROCESOS_MIGRATE = """
+IF NOT EXISTS (
+    SELECT 1 FROM sys.columns
+    WHERE object_id = OBJECT_ID(N'APP.PROCESOS') AND name = 'sp_name'
+)
+    ALTER TABLE APP.PROCESOS ADD sp_name NVARCHAR(300) NULL;
+
+IF NOT EXISTS (
+    SELECT 1 FROM sys.columns
+    WHERE object_id = OBJECT_ID(N'APP.PROCESOS') AND name = 'email_template_html'
+)
+    ALTER TABLE APP.PROCESOS ADD email_template_html NVARCHAR(MAX) NULL;
 """
 
 _DDL_HISTORIAL = """
@@ -112,13 +129,14 @@ class DbProcessRepository(IProcessRepository):
     # Inicialización del schema
     # ------------------------------------------------------------------
     def _ensure_schema(self):
-        """Crea el schema APP y las tablas si no existen."""
+        """Crea el schema APP y las tablas si no existen; migra columnas nuevas."""
         try:
             conn = self._cm.get_connection()
             cursor = conn.cursor()
             cursor.execute(_DDL_SCHEMA)
             cursor.execute(_DDL_PROCESOS)
             cursor.execute(_DDL_HISTORIAL)
+            cursor.execute(_DDL_PROCESOS_MIGRATE)   # agrega columnas nuevas si faltan
         except Exception as exc:
             print(f"[DbProcessRepository] Error creando schema: {exc}")
 
@@ -132,7 +150,8 @@ class DbProcessRepository(IProcessRepository):
             conn = self._cm.get_connection()
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT proceso_id, nombre, modulo, descripcion, config_json, sql_text "
+                "SELECT proceso_id, nombre, modulo, descripcion, config_json, sql_text, "
+                "sp_name, email_template_html "
                 "FROM APP.PROCESOS WHERE activo = 1 ORDER BY modulo, nombre"
             )
             rows = cursor.fetchall()
@@ -154,7 +173,8 @@ class DbProcessRepository(IProcessRepository):
             conn = self._cm.get_connection()
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT proceso_id, nombre, modulo, descripcion, config_json, sql_text "
+                "SELECT proceso_id, nombre, modulo, descripcion, config_json, sql_text, "
+                "sp_name, email_template_html "
                 "FROM APP.PROCESOS WHERE proceso_id = ? AND activo = 1",
                 (process_id,)
             )
@@ -179,14 +199,17 @@ class DbProcessRepository(IProcessRepository):
              descripcion: str,
              config_json: str,
              sql_text: str,
-             usuario: Optional[str] = None) -> None:
+             usuario: Optional[str] = None,
+             sp_name: Optional[str] = None,
+             email_template_html: Optional[str] = None) -> None:
         """
         Inserta o actualiza un proceso en APP.PROCESOS y registra
         el cambio en APP.PROCESOS_HISTORIAL.
 
-        config_json : string JSON con toda la metadata del proceso
-                      (parameters, rules_engine, export flags, etc.)
-        sql_text    : contenido SQL del proceso
+        config_json         : string JSON con toda la metadata del proceso
+        sql_text            : contenido SQL del proceso
+        sp_name             : nombre del SP en BD (ej: 'APP.sp_proceso_CMR_...')
+        email_template_html : contenido HTML del template de correo
         """
         usuario = usuario or self._current_user
         conn = self._cm.get_connection()
@@ -212,16 +235,19 @@ class DbProcessRepository(IProcessRepository):
             cursor.execute(
                 """
                 UPDATE APP.PROCESOS
-                SET  nombre         = ?,
-                     modulo         = ?,
-                     descripcion    = ?,
-                     config_json    = ?,
-                     sql_text       = ?,
-                     modificado_por = ?,
-                     modificado_en  = GETDATE()
+                SET  nombre              = ?,
+                     modulo              = ?,
+                     descripcion         = ?,
+                     config_json         = ?,
+                     sql_text            = ?,
+                     sp_name             = COALESCE(?, sp_name),
+                     email_template_html = COALESCE(?, email_template_html),
+                     modificado_por      = ?,
+                     modificado_en       = GETDATE()
                 WHERE proceso_id = ?
                 """,
-                (nombre, modulo, descripcion, config_json, sql_text, usuario, proceso_id)
+                (nombre, modulo, descripcion, config_json, sql_text,
+                 sp_name, email_template_html, usuario, proceso_id)
             )
         else:
             accion = "INSERT"
@@ -229,11 +255,13 @@ class DbProcessRepository(IProcessRepository):
                 """
                 INSERT INTO APP.PROCESOS
                     (proceso_id, nombre, modulo, descripcion, config_json,
-                     sql_text, activo, creado_por, creado_en, modificado_por, modificado_en)
-                VALUES (?, ?, ?, ?, ?, ?, 1, ?, GETDATE(), ?, GETDATE())
+                     sql_text, sp_name, email_template_html,
+                     activo, creado_por, creado_en, modificado_por, modificado_en)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, GETDATE(), ?, GETDATE())
                 """,
                 (proceso_id, nombre, modulo, descripcion,
-                 config_json, sql_text, usuario, usuario)
+                 config_json, sql_text, sp_name, email_template_html,
+                 usuario, usuario)
             )
             # También registrar INSERT en historial
             cursor.execute(
@@ -322,7 +350,7 @@ class DbProcessRepository(IProcessRepository):
                 """
                 SELECT proceso_id, nombre, modulo, descripcion,
                        activo, creado_por, creado_en,
-                       modificado_por, modificado_en
+                       modificado_por, modificado_en, sp_name
                 FROM APP.PROCESOS
                 ORDER BY modulo, nombre
                 """
@@ -330,15 +358,16 @@ class DbProcessRepository(IProcessRepository):
             rows = cursor.fetchall()
             return [
                 {
-                    "proceso_id": r[0],
-                    "nombre": r[1],
-                    "modulo": r[2],
-                    "descripcion": r[3],
-                    "activo": bool(r[4]),
-                    "creado_por": r[5],
-                    "creado_en": str(r[6]) if r[6] else "",
+                    "proceso_id":   r[0],
+                    "nombre":       r[1],
+                    "modulo":       r[2],
+                    "descripcion":  r[3],
+                    "activo":       bool(r[4]),
+                    "creado_por":   r[5],
+                    "creado_en":    str(r[6]) if r[6] else "",
                     "modificado_por": r[7],
-                    "modificado_en": str(r[8]) if r[8] else "",
+                    "modificado_en":  str(r[8]) if r[8] else "",
+                    "sp_name":      r[9] or "",
                 }
                 for r in rows
             ]
@@ -358,7 +387,8 @@ class DbProcessRepository(IProcessRepository):
                 """
                 SELECT proceso_id, nombre, modulo, descripcion,
                        config_json, sql_text, activo,
-                       creado_por, creado_en, modificado_por, modificado_en
+                       creado_por, creado_en, modificado_por, modificado_en,
+                       sp_name, email_template_html
                 FROM APP.PROCESOS WHERE proceso_id = ?
                 """,
                 (proceso_id,)
@@ -367,17 +397,19 @@ class DbProcessRepository(IProcessRepository):
             if row is None:
                 return None
             return {
-                "proceso_id": row[0],
-                "nombre": row[1],
-                "modulo": row[2],
-                "descripcion": row[3],
-                "config_json": row[4],
-                "sql_text": row[5],
-                "activo": bool(row[6]),
-                "creado_por": row[7],
-                "creado_en": str(row[8]) if row[8] else "",
-                "modificado_por": row[9],
-                "modificado_en": str(row[10]) if row[10] else "",
+                "proceso_id":          row[0],
+                "nombre":              row[1],
+                "modulo":              row[2],
+                "descripcion":         row[3],
+                "config_json":         row[4],
+                "sql_text":            row[5],
+                "activo":              bool(row[6]),
+                "creado_por":          row[7],
+                "creado_en":           str(row[8]) if row[8] else "",
+                "modificado_por":      row[9],
+                "modificado_en":       str(row[10]) if row[10] else "",
+                "sp_name":             row[11] or "",
+                "email_template_html": row[12] or "",
             }
         except Exception as exc:
             print(f"[DbProcessRepository] Error en get_raw: {exc}")
@@ -444,9 +476,10 @@ class DbProcessRepository(IProcessRepository):
     def _row_to_definition(self, row) -> ProcessDefinition:
         """
         Convierte una fila de APP.PROCESOS en un ProcessDefinition.
-        row = (proceso_id, nombre, modulo, descripcion, config_json, sql_text)
+        row = (proceso_id, nombre, modulo, descripcion, config_json, sql_text,
+               sp_name, email_template_html)
         """
-        proceso_id, nombre, modulo, descripcion, config_json, sql_text = row
+        proceso_id, nombre, modulo, descripcion, config_json, sql_text, sp_name, email_template_html = row
 
         data: dict = json.loads(config_json)
 
@@ -455,7 +488,11 @@ class DbProcessRepository(IProcessRepository):
         data.setdefault("module", modulo)
         data.setdefault("description", descripcion or "")
 
-        # sql_path requerido por el dataclass; usamos un Path ficticio inerte.
+        # sp_name y email_template_html del registro BD
+        data["sp_name"] = sp_name or None
+        data["email_template_html"] = email_template_html or None
+
+        # sql_path requerido por el dataclass; usamos un Path fictício inerte.
         # El executor leerá sql_content directamente (no usará sql_path).
         dummy_sql_path = Path("__db_sql__")
 
@@ -469,3 +506,138 @@ class DbProcessRepository(IProcessRepository):
         # Inyectar el contenido SQL directamente para que el executor lo use
         proc.sql_content = sql_text
         return proc
+
+    # ------------------------------------------------------------------
+    # Gestión de Stored Procedures
+    # ------------------------------------------------------------------
+    @staticmethod
+    def generate_sp_name(proceso_id: str) -> str:
+        """
+        Genera el nombre del SP a partir del proceso_id.
+        Ejemplo: 'CMR/Genera Base SMS PPFF' -> 'APP.sp_proceso_CMR_Genera_Base_SMS_PPFF'
+        """
+        import re
+        safe = re.sub(r'[^\w]', '_', proceso_id)   # reemplaza /, espacios y otros por _
+        safe = re.sub(r'_+', '_', safe).strip('_')  # colapsa guiones bajos múltiples
+        return f"APP.sp_proceso_{safe}"
+
+    def create_or_alter_sp(self, proceso_id: str, sql_text: str) -> str:
+        """
+        Crea o reemplaza el SP en BD con el cuerpo sql_text dado.
+        Devuelve el nombre del SP creado.
+        Actualiza sp_name en APP.PROCESOS.
+        """
+        sp_name = self.generate_sp_name(proceso_id)
+        ddl = (
+            f"CREATE OR ALTER PROCEDURE {sp_name}\n"
+            f"AS\n"
+            f"BEGIN\n"
+            f"    SET NOCOUNT ON;\n"
+            f"{sql_text}\n"
+            f"END"
+        )
+        conn = self._cm.get_connection()
+        cursor = conn.cursor()
+        cursor.execute(ddl)
+        # Actualizar sp_name en la tabla (sin tocar historial)
+        cursor.execute(
+            "UPDATE APP.PROCESOS SET sp_name = ? WHERE proceso_id = ?",
+            (sp_name, proceso_id)
+        )
+        self._cache.pop(proceso_id, None)
+        return sp_name
+
+    def sync_from_sp(self, proceso_id: str, usuario: Optional[str] = None) -> tuple[bool, str]:
+        """
+        Lee el cuerpo actual del SP desde sys.sql_modules y actualiza
+        sql_text en APP.PROCESOS + registra en historial.
+        Útil cuando el analista editó el SP directamente en SSMS.
+        Devuelve (True, sp_body) o (False, mensaje_error).
+        """
+        usuario = usuario or self._current_user
+        try:
+            conn = self._cm.get_connection()
+            cursor = conn.cursor()
+
+            # Obtener sp_name del registro
+            cursor.execute(
+                "SELECT sp_name FROM APP.PROCESOS WHERE proceso_id = ?",
+                (proceso_id,)
+            )
+            row = cursor.fetchone()
+            if not row or not row[0]:
+                return False, "Este proceso no tiene un SP asociado."
+
+            sp_name = row[0]
+
+            # Leer definición actual del SP desde sys.sql_modules
+            cursor.execute(
+                "SELECT m.definition "
+                "FROM sys.sql_modules m "
+                "INNER JOIN sys.objects o ON m.object_id = o.object_id "
+                "WHERE o.object_id = OBJECT_ID(?)",
+                (sp_name,)
+            )
+            sp_row = cursor.fetchone()
+            if not sp_row or not sp_row[0]:
+                return False, f"No se encontró el SP '{sp_name}' en la base de datos."
+
+            full_definition = sp_row[0]  # Incluye CREATE PROCEDURE ... AS BEGIN ... END
+
+            # Extraer solo el cuerpo (entre AS BEGIN ... END)
+            import re
+            body_match = re.search(
+                r'AS\s*BEGIN\s*SET\s+NOCOUNT\s+ON\s*;?\s*(.+?)\s*END\s*$',
+                full_definition, re.DOTALL | re.IGNORECASE
+            )
+            sql_body = body_match.group(1).strip() if body_match else full_definition
+
+            # Guardar versión anterior en historial
+            cursor.execute(
+                """
+                INSERT INTO APP.PROCESOS_HISTORIAL
+                    (proceso_id, config_json, sql_text, modificado_por, modificado_en, accion)
+                SELECT proceso_id, config_json, sql_text, ?, GETDATE(), 'SYNC_SP'
+                FROM APP.PROCESOS WHERE proceso_id = ?
+                """,
+                (usuario, proceso_id)
+            )
+            # Actualizar sql_text
+            cursor.execute(
+                "UPDATE APP.PROCESOS SET sql_text = ?, modificado_por = ?, modificado_en = GETDATE() "
+                "WHERE proceso_id = ?",
+                (sql_body, usuario, proceso_id)
+            )
+            self._cache.pop(proceso_id, None)
+            return True, sql_body
+
+        except Exception as exc:
+            return False, str(exc)
+
+    def generate_all_sps(self, usuario: Optional[str] = None) -> tuple[int, list[str]]:
+        """
+        Genera SPs para todos los procesos que aún no tienen sp_name.
+        Devuelve (cantidad_creados, lista_de_errores).
+        """
+        usuario = usuario or self._current_user
+        created = 0
+        errors: list[str] = []
+        try:
+            conn = self._cm.get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT proceso_id, sql_text FROM APP.PROCESOS "
+                "WHERE sp_name IS NULL AND activo = 1"
+            )
+            rows = cursor.fetchall()
+        except Exception as exc:
+            return 0, [str(exc)]
+
+        for proceso_id, sql_text in rows:
+            try:
+                self.create_or_alter_sp(proceso_id, sql_text or "")
+                created += 1
+            except Exception as exc:
+                errors.append(f"{proceso_id}: {exc}")
+
+        return created, errors

@@ -7,10 +7,12 @@ activar/desactivar y ver historial de versiones.
 Flujo principal:
   AdminProcessesView
     → tabla de procesos (get_all_with_status)
-    → botón [+ Nuevo] → ProcessEditorDialog
-    → botón [✏ Editar] → ProcessEditorDialog (pre-rellenado)
+    → botón [+ Nuevo]         → ProcessEditorDialog
+    → botón [✏ Editar]        → ProcessEditorDialog (pre-rellenado)
+    → botón [↻ Sync SSMS]    → sync_from_sp (lee SP editado en SSMS)
+    → botón [⚙ Generar SPs]  → generate_all_sps (crea SPs para procesos existentes)
     → botón [Activar/Desactivar] → togglea activo
-    → botón [🕘 Historial] → ProcessHistoryDialog
+    → botón [🕘 Historial]    → ProcessHistoryDialog
 """
 from __future__ import annotations
 
@@ -59,6 +61,14 @@ class AdminProcessesView(QWidget):
         self.refresh_btn.clicked.connect(self.refresh)
         header.addWidget(self.refresh_btn)
 
+        self.gen_sps_btn = QPushButton("⚙  Generar SPs faltantes")
+        self.gen_sps_btn.setObjectName("SecondaryButton")
+        self.gen_sps_btn.setToolTip(
+            "Crea los Stored Procedures en BD para todos los procesos que aún no tienen SP asignado."
+        )
+        self.gen_sps_btn.clicked.connect(self._on_generate_all_sps)
+        header.addWidget(self.gen_sps_btn)
+
         self.new_btn = QPushButton("＋  Nuevo proceso")
         self.new_btn.setObjectName("PrimaryButton")
         self.new_btn.clicked.connect(self._on_new)
@@ -69,17 +79,18 @@ class AdminProcessesView(QWidget):
         # ---- Subtítulo ----
         sub = QLabel(
             "Gestiona los procesos almacenados en BD_NEGOCIO · APP.PROCESOS. "
-            "Los procesos desactivados no aparecen en la lista de ejecución."
+            "Cada proceso tiene un SP asociado (APP.sp_proceso_*) que los analistas "
+            "pueden editar en SSMS y sincronizar aquí."
         )
         sub.setStyleSheet("color: #7A7268; font-size: 12px;")
         sub.setWordWrap(True)
         root.addWidget(sub)
 
         # ---- Tabla ----
-        self.table = QTableWidget(0, 6)
+        self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels([
-            "ID / Ruta", "Nombre", "Módulo", "Estado",
-            "Modificado por", "Fecha modificación"
+            "ID / Ruta", "Nombre", "Módulo", "SP Asociado",
+            "Estado", "Modificado por", "Fecha modificación"
         ])
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
@@ -87,6 +98,7 @@ class AdminProcessesView(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeToContents)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
@@ -96,10 +108,20 @@ class AdminProcessesView(QWidget):
 
         # ---- Botones de acción por fila ----
         actions = QHBoxLayout()
+
         self.edit_btn = QPushButton("✏️  Editar seleccionado")
         self.edit_btn.setObjectName("SecondaryButton")
         self.edit_btn.clicked.connect(self._on_edit)
         actions.addWidget(self.edit_btn)
+
+        self.sync_btn = QPushButton("🔄  Sincronizar desde SSMS")
+        self.sync_btn.setObjectName("SecondaryButton")
+        self.sync_btn.setToolTip(
+            "Lee el SP del proceso (editado en SSMS con ALTER PROCEDURE) "
+            "y actualiza sql_text en APP.PROCESOS + historial."
+        )
+        self.sync_btn.clicked.connect(self._on_sync_from_sp)
+        actions.addWidget(self.sync_btn)
 
         self.toggle_btn = QPushButton("⏸  Desactivar / Activar")
         self.toggle_btn.setObjectName("SecondaryButton")
@@ -125,14 +147,21 @@ class AdminProcessesView(QWidget):
             self.table.setItem(r, 1, QTableWidgetItem(rec["nombre"]))
             self.table.setItem(r, 2, QTableWidgetItem(rec["modulo"]))
 
+            # SP asociado
+            sp = rec.get("sp_name") or ""
+            sp_item = QTableWidgetItem(sp if sp else "⚠ Sin SP")
+            if not sp:
+                sp_item.setForeground(Qt.darkYellow)
+            self.table.setItem(r, 3, sp_item)
+
             estado = "✅ Activo" if rec["activo"] else "⛔ Inactivo"
             estado_item = QTableWidgetItem(estado)
             estado_item.setForeground(
                 Qt.darkGreen if rec["activo"] else Qt.red
             )
-            self.table.setItem(r, 3, estado_item)
-            self.table.setItem(r, 4, QTableWidgetItem(rec.get("modificado_por") or "—"))
-            self.table.setItem(r, 5, QTableWidgetItem(
+            self.table.setItem(r, 4, estado_item)
+            self.table.setItem(r, 5, QTableWidgetItem(rec.get("modificado_por") or "—"))
+            self.table.setItem(r, 6, QTableWidgetItem(
                 (rec.get("modificado_en") or "")[:19].replace("T", " ")
             ))
 
@@ -163,13 +192,68 @@ class AdminProcessesView(QWidget):
             self.refresh()
             self.processes_changed.emit()
 
+    def _on_sync_from_sp(self):
+        """Sincroniza sql_text desde el SP (editado en SSMS) hacia APP.PROCESOS."""
+        pid = self._selected_id()
+        if pid is None:
+            return
+
+        # Verificar que tiene SP
+        row = self.table.currentRow()
+        sp_item = self.table.item(row, 3).text()
+        if "Sin SP" in sp_item:
+            QMessageBox.warning(
+                self, "Sin SP",
+                f"El proceso '{pid}' no tiene un SP asociado.\n"
+                "Guarda el proceso primero desde el editor para generar su SP."
+            )
+            return
+
+        confirm = QMessageBox.question(
+            self, "Sincronizar desde SSMS",
+            f"¿Leer el cuerpo actual del SP de '{pid}' desde la BD y actualizar APP.PROCESOS?\n\n"
+            "Esto reemplazará el sql_text actual y registrará la versión anterior en el historial.",
+            QMessageBox.Yes | QMessageBox.No
+        )
+        if confirm != QMessageBox.Yes:
+            return
+
+        ok, result = self._svc.sync_from_sp(pid)
+        if ok:
+            QMessageBox.information(
+                self, "Sincronización completada",
+                f"✅ sql_text actualizado desde el SP.\n"
+                f"La versión anterior quedó registrada en el historial."
+            )
+            self.refresh()
+            self.processes_changed.emit()
+        else:
+            QMessageBox.critical(self, "Error al sincronizar", result)
+
+    def _on_generate_all_sps(self):
+        """Genera SPs para todos los procesos que aún no tienen uno."""
+        confirm = QMessageBox.question(
+            self, "Generar SPs",
+            "¿Generar Stored Procedures en BD para todos los procesos que aún no tienen SP?\n\n"
+            "Esto creará objetos APP.sp_proceso_* en BD_NEGOCIO.",
+            QMessageBox.Yes | QMessageBox.No
+        )
+        if confirm != QMessageBox.Yes:
+            return
+
+        n, errors = self._svc.generate_all_sps()
+        msg = f"✅ {n} SP(s) creados correctamente."
+        if errors:
+            msg += f"\n\n⚠️ {len(errors)} error(s):\n" + "\n".join(errors[:10])
+        QMessageBox.information(self, "SPs generados", msg)
+        self.refresh()
+
     def _on_toggle(self):
         pid = self._selected_id()
         if pid is None:
             return
-        # Detectar estado actual
         row = self.table.currentRow()
-        estado_item = self.table.item(row, 3).text()
+        estado_item = self.table.item(row, 4).text()
         activo_actual = "Activo" in estado_item
         nuevo_estado = not activo_actual
         label = "activar" if nuevo_estado else "desactivar"
@@ -202,10 +286,12 @@ class AdminProcessesView(QWidget):
 class ProcessEditorDialog(QDialog):
     """
     Diálogo para crear o editar un proceso.
-    Muestra tres áreas:
-      - Campos básicos (ID, nombre, módulo, descripción)
-      - Editor JSON de configuración (parameters, export, etc.)
-      - Editor SQL
+    Tabs:
+      - Configuración (JSON): parameters, final_tables, export, etc.
+      - SQL: cuerpo del query con {{PARAMETROS}}
+      - Email Template (HTML): plantilla de correo (opcional)
+
+    Al guardar, crea/actualiza automáticamente el SP APP.sp_proceso_* en BD.
     """
 
     def __init__(self, admin_service, raw_data: Optional[dict] = None, parent=None):
@@ -215,7 +301,7 @@ class ProcessEditorDialog(QDialog):
         self._editing = raw_data is not None
 
         self.setWindowTitle("Editar proceso" if self._editing else "Nuevo proceso")
-        self.resize(900, 680)
+        self.resize(960, 720)
         self._build_ui()
         if self._editing:
             self._populate(raw_data)
@@ -237,7 +323,7 @@ class ProcessEditorDialog(QDialog):
         self.id_input = QLineEdit()
         self.id_input.setPlaceholderText("ej: CMR/Nuevo Proceso")
         if self._editing:
-            self.id_input.setEnabled(False)  # No se puede cambiar el ID existente
+            self.id_input.setEnabled(False)   # No se puede cambiar el ID existente
         form.addRow("ID del proceso *:", self.id_input)
 
         self.nombre_input = QLineEdit()
@@ -252,6 +338,12 @@ class ProcessEditorDialog(QDialog):
         self.desc_input.setPlaceholderText("Descripción breve del proceso")
         form.addRow("Descripción:", self.desc_input)
 
+        # SP asociado (solo informativo, se genera automáticamente)
+        self.sp_label = QLabel("—")
+        self.sp_label.setStyleSheet("color: #7A7268; font-size: 11px; font-family: Consolas;")
+        self.id_input.textChanged.connect(self._update_sp_label)
+        form.addRow("SP generado:", self.sp_label)
+
         root.addLayout(form)
 
         # ---- Separador ----
@@ -260,7 +352,7 @@ class ProcessEditorDialog(QDialog):
         sep.setStyleSheet("color: #EAE2D8;")
         root.addWidget(sep)
 
-        # ---- Tabs: JSON + SQL ----
+        # ---- Tabs: JSON + SQL + Email Template ----
         tabs = QTabWidget()
 
         # Tab JSON
@@ -296,8 +388,12 @@ class ProcessEditorDialog(QDialog):
         sql_layout = QVBoxLayout(sql_tab)
         sql_layout.setContentsMargins(8, 8, 8, 8)
 
-        sql_hint = QLabel("💾  Escribe o pega aquí el SQL del proceso. Usa {{PARAMETRO}} para variables.")
+        sql_hint = QLabel(
+            "💾  Escribe o pega aquí el SQL del proceso. Usa {{PARAMETRO}} para variables.\n"
+            "Al guardar, se creará/actualizará automáticamente el SP APP.sp_proceso_* en BD."
+        )
         sql_hint.setStyleSheet("color: #7A7268; font-size: 11px;")
+        sql_hint.setWordWrap(True)
         sql_layout.addWidget(sql_hint)
 
         self.sql_editor = QTextEdit()
@@ -308,6 +404,34 @@ class ProcessEditorDialog(QDialog):
         sql_layout.addWidget(self.sql_editor, 1)
 
         tabs.addTab(sql_tab, "💾  SQL")
+
+        # Tab Email Template
+        email_tab = QWidget()
+        email_layout = QVBoxLayout(email_tab)
+        email_layout.setContentsMargins(8, 8, 8, 8)
+
+        email_hint = QLabel(
+            "📧  HTML del correo que se enviará al finalizar el proceso (opcional).\n"
+            "Variables disponibles: {proceso_nombre}, {fecha}, {filas}, {export_password},\n"
+            "{tabla_LABEL_filas}, {tabla_LABEL_ruta}, {tabla_LABEL_nombre_archivo}, etc."
+        )
+        email_hint.setStyleSheet("color: #7A7268; font-size: 11px;")
+        email_hint.setWordWrap(True)
+        email_layout.addWidget(email_hint)
+
+        self.email_editor = QTextEdit()
+        self.email_editor.setObjectName("ConsoleWidget")
+        self.email_editor.setPlaceholderText(
+            "<html>\n<body>\n"
+            "  <p>Proceso <b>{proceso_nombre}</b> completado el {fecha}.</p>\n"
+            "  <p>Filas generadas: {filas}</p>\n"
+            "</body>\n</html>"
+        )
+        self.email_editor.setFontFamily("Consolas")
+        self.email_editor.setFontPointSize(11)
+        email_layout.addWidget(self.email_editor, 1)
+
+        tabs.addTab(email_tab, "📧  Email Template (HTML)")
 
         root.addWidget(tabs, 1)
 
@@ -321,18 +445,33 @@ class ProcessEditorDialog(QDialog):
         self.button_box.rejected.connect(self.reject)
         root.addWidget(self.button_box)
 
+    def _update_sp_label(self, text: str):
+        """Actualiza el label informativo del SP mientras el usuario escribe el ID."""
+        try:
+            from infrastructure.db_process_repository import DbProcessRepository
+            sp = DbProcessRepository.generate_sp_name(text.strip()) if text.strip() else "—"
+        except Exception:
+            sp = "—"
+        self.sp_label.setText(sp)
+
     def _populate(self, raw: dict):
         self.id_input.setText(raw.get("proceso_id", ""))
         self.nombre_input.setText(raw.get("nombre", ""))
         self.modulo_input.setText(raw.get("modulo", ""))
         self.desc_input.setText(raw.get("descripcion", ""))
-        # Formatear JSON bonito
+        # SP label
+        sp = raw.get("sp_name") or "—"
+        self.sp_label.setText(sp)
+        # JSON bonito
         try:
             parsed = json.loads(raw.get("config_json", "{}"))
             self.json_editor.setPlainText(json.dumps(parsed, ensure_ascii=False, indent=2))
         except Exception:
             self.json_editor.setPlainText(raw.get("config_json", ""))
+        # SQL
         self.sql_editor.setPlainText(raw.get("sql_text", ""))
+        # Email template
+        self.email_editor.setPlainText(raw.get("email_template_html", ""))
 
     def _format_json(self):
         txt = self.json_editor.toPlainText().strip()
@@ -345,6 +484,7 @@ class ProcessEditorDialog(QDialog):
             QMessageBox.warning(self, "JSON inválido", f"No se pudo formatear:\n{exc}")
 
     def _on_save(self):
+        email_html = self.email_editor.toPlainText().strip() or None
         ok, msg = self._svc.save_process(
             proceso_id=self.id_input.text(),
             nombre=self.nombre_input.text(),
@@ -352,9 +492,19 @@ class ProcessEditorDialog(QDialog):
             descripcion=self.desc_input.text(),
             config_json=self.json_editor.toPlainText(),
             sql_text=self.sql_editor.toPlainText(),
+            email_template_html=email_html,
+            create_sp=True,
         )
         if ok:
-            QMessageBox.information(self, "Guardado", "Proceso guardado correctamente.")
+            sp_name = self._svc.get_sp_name(self.id_input.text())
+            detail = f"\nSP creado/actualizado: {sp_name}" if sp_name else ""
+            if msg:   # advertencia no fatal (ej: SP falló pero proceso guardado)
+                QMessageBox.warning(self, "Guardado con advertencia", msg)
+            else:
+                QMessageBox.information(
+                    self, "Guardado",
+                    f"Proceso guardado correctamente.{detail}"
+                )
             self.accept()
         else:
             QMessageBox.critical(self, "Error al guardar", msg)
@@ -406,7 +556,13 @@ class ProcessHistoryDialog(QDialog):
             r = self.list_table.rowCount()
             self.list_table.insertRow(r)
             self.list_table.setItem(r, 0, QTableWidgetItem(str(rec["historial_id"])))
-            self.list_table.setItem(r, 1, QTableWidgetItem(rec.get("accion", "")))
+            accion = rec.get("accion", "")
+            accion_label = {
+                "INSERT":  "➕ Creado",
+                "UPDATE":  "✏️ Editado",
+                "SYNC_SP": "🔄 Sync SSMS",
+            }.get(accion, accion)
+            self.list_table.setItem(r, 1, QTableWidgetItem(accion_label))
             self.list_table.setItem(r, 2, QTableWidgetItem(rec.get("modificado_por") or "—"))
             self.list_table.setItem(r, 3, QTableWidgetItem(
                 (rec.get("modificado_en") or "")[:19].replace("T", " ")

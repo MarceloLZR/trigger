@@ -164,6 +164,13 @@ class ProcessDefinition:
     # Contenido SQL precargado (usado cuando el proceso viene de la BD).
     # Si está presente, el executor lo usa en lugar de leer sql_path.
     sql_content: Optional[str] = None
+
+    # SP asociado en BD (ej: 'APP.sp_proceso_CMR_Genera_Base_SMS_PPFF')
+    sp_name: Optional[str] = None
+
+    # Contenido HTML del template de correo (almacenado en BD).
+    # Tiene prioridad sobre email_template (archivo en disco).
+    email_template_html: Optional[str] = None
     
     # Emblue Settings
     send_emblue: bool = False
@@ -271,6 +278,8 @@ class ProcessDefinition:
             gpg_export_folder=data.get("gpg_export_folder"),
             gpg_delete_original=data.get("gpg_delete_original", True),
             rules_engine=data.get("rules_engine"),
+            sp_name=data.get("sp_name"),
+            email_template_html=data.get("email_template_html"),
         )
 
 
