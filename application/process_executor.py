@@ -22,6 +22,7 @@ Etapas de progreso:
 from __future__ import annotations
 from datetime import datetime, date
 from typing import Any, Optional
+import re
 
 import pandas as pd
 from PySide6.QtCore import QThread, Signal
@@ -247,7 +248,12 @@ class ProcessWorker(QThread):
             return ""
         res = text
         for k, v in params.items():
-            res = res.replace(f"{{{k}}}", str(v))
+            res = re.sub(
+                r"\{" + re.escape(str(k)) + r"\}",
+                lambda _match, value=str(v): value,
+                res,
+                flags=re.IGNORECASE,
+            )
         return res
 
     def cancel(self):
@@ -471,15 +477,24 @@ class ProcessWorker(QThread):
                             return t_overrides[key]
                         return ft_val if ft_val is not None else proc_val
 
-                    eff_excel_folder = _eff('export_excel_folder', ft.export_excel_folder if ft else None, proc_excel_folder)
-                    eff_csv_folder   = _eff('export_csv_folder', ft.export_csv_folder if ft else None, proc_csv_folder)
+                    eff_excel_folder = self._render_string(
+                        _eff('export_excel_folder', ft.export_excel_folder if ft else None, proc_excel_folder),
+                        record.parameters_used,
+                    )
+                    eff_csv_folder = self._render_string(
+                        _eff('export_csv_folder', ft.export_csv_folder if ft else None, proc_csv_folder),
+                        record.parameters_used,
+                    )
                     _raw_password    = _eff('password', ft.password if ft else None, proc_password)
                     eff_password     = self._render_string(_raw_password, record.parameters_used) if _raw_password else _raw_password
 
                     # Account resolution (per-table overrides possible)
                     eff_account_type = _eff('account_type', getattr(ft, 'account_type', None) if ft else None, proc_account_type)
                     eff_account_id = _eff('account_id', getattr(ft, 'account_id', None) if ft else None, proc_account_id)
-                    eff_account_folder = _eff('account_folder', getattr(ft, 'account_folder', None) if ft else None, proc_account_folder)
+                    eff_account_folder = self._render_string(
+                        _eff('account_folder', getattr(ft, 'account_folder', None) if ft else None, proc_account_folder),
+                        record.parameters_used,
+                    )
                     # Optional explicit table name declared in process.json
                     eff_account_table = _eff('account_table', getattr(ft, 'account_table', None) if ft else None, getattr(self.process, 'account_table', None))
                     eff_flg_dropeo     = (getattr(ft, 'emblue_flg_dropeo', None) if ft else None) or proc_flg_dropeo
@@ -499,7 +514,10 @@ class ProcessWorker(QThread):
                             # ── GPG: cifrar Excel antes de pasar a la lista de adjuntos ──
                             eff_gpg = _eff('gpg_encrypt', getattr(ft, 'gpg_encrypt', None) if ft else None, proc_gpg_encrypt)
                             eff_gpg_keyid = _eff('gpg_keyid', getattr(ft, 'gpg_keyid', None) if ft else None, proc_gpg_keyid)
-                            eff_gpg_folder = _eff('gpg_export_folder', getattr(ft, 'gpg_export_folder', None) if ft else None, proc_gpg_export_folder)
+                            eff_gpg_folder = self._render_string(
+                                _eff('gpg_export_folder', getattr(ft, 'gpg_export_folder', None) if ft else None, proc_gpg_export_folder),
+                                record.parameters_used,
+                            )
                             if eff_gpg and eff_gpg_keyid:
                                 try:
                                     export_path = _gpg_service.cifrar_archivo(
@@ -540,7 +558,10 @@ class ProcessWorker(QThread):
                             # ── GPG: cifrar CSV antes de pasar a la lista de adjuntos ──
                             eff_gpg = _eff('gpg_encrypt', getattr(ft, 'gpg_encrypt', None) if ft else None, proc_gpg_encrypt)
                             eff_gpg_keyid = _eff('gpg_keyid', getattr(ft, 'gpg_keyid', None) if ft else None, proc_gpg_keyid)
-                            eff_gpg_folder = _eff('gpg_export_folder', getattr(ft, 'gpg_export_folder', None) if ft else None, proc_gpg_export_folder)
+                            eff_gpg_folder = self._render_string(
+                                _eff('gpg_export_folder', getattr(ft, 'gpg_export_folder', None) if ft else None, proc_gpg_export_folder),
+                                record.parameters_used,
+                            )
                             if eff_gpg and eff_gpg_keyid:
                                 try:
                                     export_path = _gpg_service.cifrar_archivo(
@@ -577,6 +598,8 @@ class ProcessWorker(QThread):
                             user = _pick(creds, ['USUARIO', 'usuario', 'USER', 'username'])
                             pwd = _pick(creds, ['CONTRASEÑA', 'CONTRASENA', 'contrasena', 'PASSWORD', 'password'])
                             carpeta = eff_account_folder or _pick(creds, ['CARPETA', 'carpeta', 'FOLDER', 'folder'])
+                            if carpeta:
+                                carpeta = self._render_string(carpeta, record.parameters_used)
 
                             if not all([host, user, pwd]):
                                 self.log.emit(f"⚠️ No se encontraron credenciales para cuenta {eff_account_type} (ID {eff_account_id}) para '{result['label']}'. Saltando.")
@@ -589,7 +612,10 @@ class ProcessWorker(QThread):
                                 # GPG settings para el archivo temporal a subir
                                 eff_gpg = _eff('gpg_encrypt', getattr(ft, 'gpg_encrypt', None) if ft else None, proc_gpg_encrypt)
                                 eff_gpg_keyid = _eff('gpg_keyid', getattr(ft, 'gpg_keyid', None) if ft else None, proc_gpg_keyid)
-                                eff_gpg_folder = _eff('gpg_export_folder', getattr(ft, 'gpg_export_folder', None) if ft else None, proc_gpg_export_folder)
+                                eff_gpg_folder = self._render_string(
+                                    _eff('gpg_export_folder', getattr(ft, 'gpg_export_folder', None) if ft else None, proc_gpg_export_folder),
+                                    record.parameters_used,
+                                )
                                 
                                 if sftp_format.lower() == 'excel':
                                     # Subir como Excel

@@ -10,6 +10,7 @@ ProcessWorker (application layer) y solo escucha señales.
 """
 from __future__ import annotations
 from pathlib import Path
+import re
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
@@ -189,6 +190,9 @@ class ProcessRunView(QWidget):
             if getattr(process, 'auto_export_folder', None):
                 self.export_inputs['excel_path'] = QLineEdit()
                 self.export_inputs['excel_path'].setText(last_export_opts.get("excel_path", process.auto_export_folder))
+                self.export_inputs['excel_path'].setToolTip(
+                    "Puedes usar {COD_MES}; se reemplaza con el valor del parámetro."
+                )
                 
                 path_layout = QHBoxLayout()
                 path_layout.addWidget(self.export_inputs['excel_path'])
@@ -202,6 +206,9 @@ class ProcessRunView(QWidget):
             if getattr(process, 'auto_export_csv_folder', None):
                 self.export_inputs['csv_path'] = QLineEdit()
                 self.export_inputs['csv_path'].setText(last_export_opts.get("csv_path", process.auto_export_csv_folder))
+                self.export_inputs['csv_path'].setToolTip(
+                    "Puedes usar {COD_MES}; se reemplaza con el valor del parámetro."
+                )
                 
                 path_layout = QHBoxLayout()
                 path_layout.addWidget(self.export_inputs['csv_path'])
@@ -274,6 +281,9 @@ class ProcessRunView(QWidget):
             # Carpeta/remota
             self.account_inputs['folder'] = QLineEdit()
             self.account_inputs['folder'].setText(str(last_export_opts.get('account_folder', last_export_opts.get('emblue_carpeta', getattr(process, 'account_folder', process.emblue_carpeta or '')) or '')))
+            self.account_inputs['folder'].setToolTip(
+                "Puedes usar {COD_MES}; se reemplaza con el valor del parámetro."
+            )
             account_layout.addRow("Carpeta remota:", self.account_inputs['folder'])
 
             # Flags legacy (dropear, fecha base)
@@ -338,6 +348,9 @@ class ProcessRunView(QWidget):
         # Carpeta destino del .gpg
         self.gpg_folder_input = QLineEdit()
         self.gpg_folder_input.setPlaceholderText("Misma carpeta que el archivo exportado")
+        self.gpg_folder_input.setToolTip(
+            "Puedes usar {COD_MES}; se reemplaza con el valor del parámetro."
+        )
         saved_gpg_folder = last_export_opts.get('gpg_export_folder', getattr(process, 'gpg_export_folder', '') or '')
         self.gpg_folder_input.setText(saved_gpg_folder)
         gpg_folder_row = QHBoxLayout()
@@ -408,6 +421,9 @@ class ProcessRunView(QWidget):
                 # Excel Folder
                 excel_input = QLineEdit()
                 excel_input.setPlaceholderText("Heredar del proceso")
+                excel_input.setToolTip(
+                    "Puedes usar {COD_MES}; se reemplaza con el valor del parámetro."
+                )
                 excel_input.setText(ft_overrides.get('export_excel_folder', ft.export_excel_folder or ''))
                 excel_layout = QHBoxLayout()
                 excel_layout.addWidget(excel_input)
@@ -422,6 +438,9 @@ class ProcessRunView(QWidget):
                 # CSV Folder
                 csv_input = QLineEdit()
                 csv_input.setPlaceholderText("Heredar del proceso")
+                csv_input.setToolTip(
+                    "Puedes usar {COD_MES}; se reemplaza con el valor del parámetro."
+                )
                 csv_input.setText(ft_overrides.get('export_csv_folder', ft.export_csv_folder or ''))
                 csv_layout = QHBoxLayout()
                 csv_layout.addWidget(csv_input)
@@ -482,6 +501,9 @@ class ProcessRunView(QWidget):
 
                 emblue_carpeta = QLineEdit()
                 emblue_carpeta.setPlaceholderText("Heredar del proceso")
+                emblue_carpeta.setToolTip(
+                    "Puedes usar {COD_MES}; se reemplaza con el valor del parámetro."
+                )
                 folder_val = ft_overrides.get('account_folder', None)
                 if folder_val is None:
                     folder_val = ft_overrides.get('emblue_carpeta', ft.emblue_carpeta or None)
@@ -720,7 +742,12 @@ class ProcessRunView(QWidget):
             return ""
         res = text
         for k, v in params.items():
-            res = res.replace(f"{{{k}}}", str(v))
+            res = re.sub(
+                r"\{" + re.escape(str(k)) + r"\}",
+                lambda _match, value=str(v): value,
+                res,
+                flags=re.IGNORECASE,
+            )
         return res
 
     def _on_run_clicked(self):
