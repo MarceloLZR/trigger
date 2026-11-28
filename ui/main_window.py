@@ -22,6 +22,7 @@ from infrastructure.process_repository import ProcessRepository
 from infrastructure.workflow_repository import WorkflowRepository
 from application.process_admin_service import ProcessAdminService
 from infrastructure.sql_template_engine import SqlTemplateEngine
+from infrastructure.sql_parameter_injector import SqlParameterInjector
 from infrastructure.excel_exporter import ExcelExporter
 from infrastructure.csv_exporter import CsvExporter
 from infrastructure.email_sender import EmailSender
@@ -64,7 +65,7 @@ class MainWindow(QMainWindow):
         # Repositorio de archivos — solo para migración inicial
         self._file_process_repository = ProcessRepository(PROJECT_ROOT / "processes")
         self.workflow_repository = WorkflowRepository(PROJECT_ROOT / "workflows")
-        self.template_engine = SqlTemplateEngine()
+        self.template_engine = SqlParameterInjector(template_fallback=SqlTemplateEngine())
         self.excel_exporter = ExcelExporter()
         self.csv_exporter = CsvExporter()
         self.email_sender = EmailSender()

@@ -174,7 +174,8 @@ class AdminProcessesView(QWidget):
 
     # ------------------------------------------------------------------
     def _on_new(self):
-        dlg = ProcessEditorDialog(self._svc, parent=self)
+        from ui.views.process_wizard_dialog import ProcessWizardDialog
+        dlg = ProcessWizardDialog(self._svc, parent=self)
         if dlg.exec() == QDialog.Accepted:
             self.refresh()
             self.processes_changed.emit()
@@ -187,7 +188,8 @@ class AdminProcessesView(QWidget):
         if raw is None:
             QMessageBox.warning(self, "Error", f"No se encontró el proceso '{pid}'.")
             return
-        dlg = ProcessEditorDialog(self._svc, raw_data=raw, parent=self)
+        from ui.views.process_wizard_dialog import ProcessWizardDialog
+        dlg = ProcessWizardDialog(self._svc, raw_data=raw, parent=self)
         if dlg.exec() == QDialog.Accepted:
             self.refresh()
             self.processes_changed.emit()
