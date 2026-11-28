@@ -72,7 +72,7 @@ _RE_DECLARE = re.compile(
     r"|[\w\(\)\s,]+?"                  # fallback: cualquier tipo
     r")"
     r"(?:\s*=\s*(.+?))?"               # = valor (opcional)
-    r"\s*(?:--(.*))?$",                # -- comentario (opcional)
+    r"\s*;?\s*(?:--(.*))?$",           # ; y comentario opcionales
     re.IGNORECASE | re.MULTILINE,
 )
 

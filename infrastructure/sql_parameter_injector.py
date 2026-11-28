@@ -39,14 +39,14 @@ _RE_DECLARE_LINE = re.compile(
     r"(DECLARE\s+@(\w+)\s+[\w\s\(\),]+?)"  # Grupo 1: todo hasta antes del =
     r"(\s*=\s*)"                             # Grupo 3: el = con espacios
     r"(.+?)"                                 # Grupo 4: valor actual
-    r"(\s*(?:--.*)?)$",                      # Grupo 5: comentario al final
+    r"(\s*;?\s*(?:--.*)?)$",                 # Grupo 5: ; y comentario al final
     re.IGNORECASE,
 )
 
 # Mismo patrón pero sin valor (DECLARE sin = ) para inyectar uno
 _RE_DECLARE_NO_DEFAULT = re.compile(
     r"(DECLARE\s+@(\w+)\s+[\w\s\(\),]+?)"   # todo el DECLARE sin =
-    r"(\s*(?:--.*)?)$",                       # comentario o fin de línea
+    r"(\s*;?\s*(?:--.*)?)$",                  # ;, comentario o fin de línea
     re.IGNORECASE,
 )
 
