@@ -24,6 +24,8 @@ LIGHT_QSS = """
 QMainWindow, QDialog { background-color: #F7F5F2; color: #1A1A1A; font-family: 'Segoe UI', Arial; font-size: 13px; }
 QWidget { background-color: transparent; color: #1A1A1A; font-family: 'Segoe UI', Arial; font-size: 13px; }
 QMainWindow > QWidget { background-color: #F7F5F2; }
+QScrollArea, QScrollArea > QWidget > QWidget { background-color: transparent; border: none; }
+QStackedWidget { background-color: transparent; }
 
 /* === SIDEBAR (naranja real) === */
 QFrame#Sidebar {
@@ -60,7 +62,8 @@ QPushButton#SecondaryButton:hover { background-color: #FFF3E0; color: #CC5500; b
 QPushButton#SecondaryButton:pressed { background-color: #FF6B00; color: #FFFFFF; }
 
 /* === TABLA === */
-QTableView { background-color: #FFFFFF; color: #1A1A1A; gridline-color: #F0E8DC; selection-background-color: #FFE0B2; selection-color: #1A1A1A; border: 1px solid #EAE2D8; border-radius: 6px; }
+QTableView, QTableWidget { background-color: #FFFFFF; color: #1A1A1A; gridline-color: #F0E8DC; selection-background-color: #FFE0B2; selection-color: #1A1A1A; border: 1px solid #EAE2D8; border-radius: 6px; }
+QTableCornerButton::section { background-color: #F05E00; border: none; }
 QHeaderView::section { background-color: #F05E00; color: #FFFFFF; padding: 8px 6px; border: none; border-right: 1px solid #E05500; font-weight: 700; font-size: 12px; }
 QHeaderView::section:last { border-right: none; }
 QTableView::item:alternate { background-color: #FDFAF6; }
@@ -127,6 +130,8 @@ DARK_QSS = """
 QMainWindow, QDialog { background-color: #14161A; color: #EDEDEF; font-family: 'Segoe UI', Arial; font-size: 13px; }
 QWidget { background-color: transparent; color: #EDEDEF; font-family: 'Segoe UI', Arial; font-size: 13px; }
 QMainWindow > QWidget { background-color: #14161A; }
+QScrollArea, QScrollArea > QWidget > QWidget { background-color: transparent; border: none; }
+QStackedWidget { background-color: transparent; }
 
 /* === SIDEBAR (naranja real, sobre grafito) === */
 QFrame#Sidebar {
@@ -163,7 +168,8 @@ QPushButton#SecondaryButton:hover { background-color: #2A1E14; color: #FFA24D; b
 QPushButton#SecondaryButton:pressed { background-color: #CC5500; color: #FFFFFF; }
 
 /* === TABLA === */
-QTableView { background-color: #1D2026; color: #EDEDEF; gridline-color: #2B2F38; selection-background-color: #5A3414; selection-color: #FFFFFF; border: 1px solid #2B2F38; border-radius: 6px; }
+QTableView, QTableWidget { background-color: #1D2026; color: #EDEDEF; gridline-color: #2B2F38; selection-background-color: #5A3414; selection-color: #FFFFFF; border: 1px solid #2B2F38; border-radius: 6px; }
+QTableCornerButton::section { background-color: #14161A; border: none; }
 QHeaderView::section { background-color: #14161A; color: #FF8C2A; padding: 8px 6px; border: none; border-right: 1px solid #2B2F38; font-weight: 700; font-size: 12px; }
 QHeaderView::section:last { border-right: none; }
 QTableView::item:alternate { background-color: #20232A; }

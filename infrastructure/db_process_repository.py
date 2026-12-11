@@ -527,6 +527,12 @@ class DbProcessRepository(IProcessRepository):
         Devuelve el nombre del SP creado.
         Actualiza sp_name en APP.PROCESOS.
         """
+        from infrastructure.sql_parser import SqlParser
+        if SqlParser.is_stored_procedure(sql_text):
+            unwrapped = SqlParser.unwrap_stored_procedure(sql_text)
+            if unwrapped:
+                sql_text = unwrapped[1]
+
         sp_name = self.generate_sp_name(proceso_id)
         ddl = (
             f"CREATE OR ALTER PROCEDURE {sp_name}\n"
@@ -641,3 +647,128 @@ class DbProcessRepository(IProcessRepository):
                 errors.append(f"{proceso_id}: {exc}")
 
         return created, errors
+
+    # ------------------------------------------------------------------
+    # Inspección de Stored Procedures existentes en BD
+    # ------------------------------------------------------------------
+    def list_existing_sps(self) -> list[str]:
+        """Lista los Stored Procedures existentes en la BD (excluye los del sistema)."""
+        try:
+            conn = self._cm.get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT s.name + '.' + p.name AS full_name
+                FROM sys.procedures p
+                INNER JOIN sys.schemas s ON p.schema_id = s.schema_id
+                WHERE p.is_ms_shipped = 0
+                ORDER BY s.name, p.name
+                """
+            )
+            return [r[0] for r in cursor.fetchall()]
+        except Exception as exc:
+            print(f"[DbProcessRepository] Error en list_existing_sps: {exc}")
+            return []
+
+    def get_sp_info(self, sp_name: str) -> tuple[bool, dict | str]:
+        """
+        Obtiene los parámetros y la definición de un SP existente en BD.
+        Retorna (True, info_dict) o (False, mensaje_error).
+        """
+        try:
+            conn = self._cm.get_connection()
+            cursor = conn.cursor()
+
+            cursor.execute(
+                """
+                SELECT
+                    par.name,
+                    UPPER(t.name) AS type_name,
+                    par.max_length,
+                    par.precision,
+                    par.scale,
+                    par.is_output
+                FROM sys.parameters par
+                INNER JOIN sys.types t ON par.user_type_id = t.user_type_id
+                WHERE par.object_id = OBJECT_ID(?)
+                ORDER BY par.parameter_id
+                """,
+                (sp_name,),
+            )
+            param_rows = cursor.fetchall()
+
+            cursor.execute(
+                "SELECT m.definition FROM sys.sql_modules m WHERE m.object_id = OBJECT_ID(?)",
+                (sp_name,),
+            )
+            mod_row = cursor.fetchone()
+            if not mod_row or not mod_row[0]:
+                return False, f"No se encontró el SP '{sp_name}' en la base de datos."
+
+            definition = mod_row[0]
+
+            # Formatear parámetros SQL
+            params_info: list[dict] = []
+            for pname, tname, max_len, prec, scale, is_out in param_rows:
+                sql_type = self._format_sql_type(tname, max_len, prec, scale)
+                params_info.append({
+                    "name": pname.lstrip("@"),
+                    "sql_type": sql_type,
+                    "is_output": bool(is_out),
+                })
+
+            from infrastructure.sql_parser import SqlParser
+            unwrapped = SqlParser.unwrap_stored_procedure(definition)
+            body_sql = unwrapped[1] if unwrapped else definition
+
+            # Intentar rescatar defaults desde la firma del SP si los tiene
+            parsed_sig_params = {
+                p.name.lower(): p.default_value
+                for p in SqlParser.detect_parameters(definition)
+            }
+
+            # Construir script EXEC
+            declare_lines: list[str] = []
+            exec_args: list[str] = []
+            for p in params_info:
+                pname = p["name"]
+                stype = p["sql_type"]
+                default_val = parsed_sig_params.get(pname.lower())
+                if default_val:
+                    is_str = any(k in stype for k in ("CHAR", "DATE", "TIME"))
+                    val_lit = f"'{default_val}'" if is_str else default_val
+                    declare_lines.append(f"DECLARE @{pname} {stype} = {val_lit}")
+                else:
+                    declare_lines.append(f"DECLARE @{pname} {stype}")
+                exec_args.append(f"    @{pname} = @{pname}")
+
+            exec_parts: list[str] = []
+            if declare_lines:
+                exec_parts.append("\n".join(declare_lines))
+            if exec_args:
+                exec_parts.append(f"EXEC {sp_name}\n" + ",\n".join(exec_args) + ";")
+            else:
+                exec_parts.append(f"EXEC {sp_name};")
+
+            return True, {
+                "sp_name": sp_name,
+                "parameters": params_info,
+                "definition": definition,
+                "exec_sql": "\n\n".join(exec_parts),
+                "body_sql": body_sql,
+            }
+        except Exception as exc:
+            return False, str(exc)
+
+    @staticmethod
+    def _format_sql_type(type_name: str, max_len: int, prec: int, scale: int) -> str:
+        t = type_name.upper()
+        if t in ("VARCHAR", "CHAR", "VARBINARY", "BINARY"):
+            size = "MAX" if max_len == -1 else str(max_len)
+            return f"{t}({size})"
+        if t in ("NVARCHAR", "NCHAR"):
+            size = "MAX" if max_len == -1 else str(max_len // 2)
+            return f"{t}({size})"
+        if t in ("DECIMAL", "NUMERIC"):
+            return f"{t}({prec},{scale})"
+        return t

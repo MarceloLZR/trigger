@@ -5,23 +5,12 @@ Motor de inyección de parámetros para scripts SQL con sintaxis DECLARE.
 
 Reemplaza los valores por defecto de las líneas DECLARE @VAR por los
 valores proporcionados desde la UI, sin tocar el cuerpo del SQL.
-
-Si el SQL usa el formato legado {{VAR}}, delega al SqlTemplateEngine.
-
-Ejemplo:
-    Entrada SQL:
-        DECLARE @COD_MES INT = 202611
-        SELECT * FROM TABLA WHERE COD_MES = @COD_MES
-
-    Con params = {"COD_MES": "202612"}
-
-    Salida SQL:
-        DECLARE @COD_MES INT = 202612
-        SELECT * FROM TABLA WHERE COD_MES = @COD_MES
-
-Uso:
-    injector = SqlParameterInjector(template_engine_fallback)
-    rendered = injector.render(sql_text, params)
+Soporta:
+  - DECLARE @VAR TIPO = valor
+  - DECLARE @VAR AS TIPO = valor
+  - DECLARE @VAR TIPO (sin valor inicial)
+  - Múltiples variables en un solo DECLARE (@A INT = 1, @B DATE = '20261201')
+  - Fallback al formato legado {{VAR}}
 """
 from __future__ import annotations
 
@@ -30,23 +19,23 @@ from datetime import date, datetime
 from typing import Any, Optional
 
 from core.interfaces import ISqlTemplateEngine
-from infrastructure.sql_parser import SqlParser
+from infrastructure.sql_parser import SqlParser, split_top_level_commas
 
 
-# Patrón para encontrar y reemplazar el valor en una línea DECLARE
-# DECLARE @nombre TIPO = valor_viejo  -- comentario
-_RE_DECLARE_LINE = re.compile(
-    r"(DECLARE\s+@(\w+)\s+[\w\s\(\),]+?)"  # Grupo 1: todo hasta antes del =
-    r"(\s*=\s*)"                             # Grupo 3: el = con espacios
-    r"(.+?)"                                 # Grupo 4: valor actual
-    r"(\s*;?\s*(?:--.*)?)$",                 # Grupo 5: ; y comentario al final
-    re.IGNORECASE,
-)
-
-# Mismo patrón pero sin valor (DECLARE sin = ) para inyectar uno
-_RE_DECLARE_NO_DEFAULT = re.compile(
-    r"(DECLARE\s+@(\w+)\s+[\w\s\(\),]+?)"   # todo el DECLARE sin =
-    r"(\s*;?\s*(?:--.*)?)$",                  # ;, comentario o fin de línea
+_RE_SINGLE_DECLARE_ITEM = re.compile(
+    r"^@(\w+)\s+"
+    r"(?:(AS)\s+)?"
+    r"("
+    r"(?:VARCHAR|NVARCHAR|CHAR|NCHAR|VARBINARY|BINARY)\s*\(\s*(?:\w+|\d+)\s*\)"
+    r"|DECIMAL\s*\(\s*\d+\s*(?:,\s*\d+\s*)?\)"
+    r"|NUMERIC\s*\(\s*\d+\s*(?:,\s*\d+\s*)?\)"
+    r"|DATETIME2\s*(?:\(\s*\d+\s*\))?"
+    r"|INT|BIGINT|SMALLINT|TINYINT|FLOAT|REAL|BIT"
+    r"|DATE|DATETIME|SMALLDATETIME|TIME|MONEY|SMALLMONEY|UNIQUEIDENTIFIER"
+    r"|[\w\[\]\(\)\s,]+?"
+    r")"
+    r"(?:\s*=\s*(.+?))?"
+    r"\s*(;)?\s*$",
     re.IGNORECASE,
 )
 
@@ -67,7 +56,6 @@ class SqlParameterInjector(ISqlTemplateEngine):
         mode = SqlParser.detect_mode(sql_text)
 
         if mode == "template":
-            # Modo legado puro: delegar
             if self._template:
                 return self._template.render(sql_text, params)
             raise RuntimeError(
@@ -75,13 +63,10 @@ class SqlParameterInjector(ISqlTemplateEngine):
             )
 
         if mode == "none":
-            # Sin parámetros: devolver tal cual
             return sql_text
 
-        # Modo 'declare' o 'mixed': inyectar en las líneas DECLARE
         result = self._inject_declares(sql_text, params)
 
-        # Si es mixed, además reemplazar {{VAR}} remanentes
         if mode == "mixed" and self._template:
             result = self._template.render(result, params)
 
@@ -93,73 +78,77 @@ class SqlParameterInjector(ISqlTemplateEngine):
         result_lines: list[str] = []
 
         for line in lines:
-            new_line = self._try_inject_line(line, params)
-            result_lines.append(new_line)
+            result_lines.append(self._try_inject_line(line, params))
 
         return "\n".join(result_lines)
 
     def _try_inject_line(self, line: str, params: dict[str, Any]) -> str:
-        """Intenta inyectar un valor de params en una línea DECLARE."""
+        """Intenta inyectar valores de params en una línea DECLARE (simple o múltiple)."""
         stripped = line.strip()
-        if not stripped.upper().startswith("DECLARE"):
+        upper = stripped.upper()
+        if not (upper.startswith("DECLARE ") or upper.startswith("DECLARE\t")):
             return line
 
-        # Intentar con patrón que tiene = valor
-        m = _RE_DECLARE_LINE.match(stripped)
-        if m:
-            var_name = m.group(2)
-            if var_name not in params:
-                return line  # No hay valor para esta variable
+        indent = line[: len(line) - len(line.lstrip())]
 
-            value = params[var_name]
-            if value is None:
-                return line
+        body_part = stripped[len("DECLARE"):].strip()
+        comment = ""
+        in_q = False
+        for idx in range(len(body_part) - 1):
+            if body_part[idx] == "'":
+                in_q = not in_q
+            elif not in_q and body_part[idx : idx + 2] == "--":
+                comment = " " + body_part[idx:].strip()
+                body_part = body_part[:idx].strip()
+                break
 
-            formatted = self._format_value(value, stripped)
+        has_semicolon = body_part.endswith(";")
+        if has_semicolon:
+            body_part = body_part[:-1].strip()
 
-            # Reconstruir la línea preservando indentación original
-            indent = line[:len(line) - len(line.lstrip())]
-            prefix = m.group(1)   # DECLARE @VAR TIPO
-            equals = m.group(3)   # = (con espacios)
-            suffix = m.group(5)   # comentario
+        chunks = split_top_level_commas(body_part)
+        if not chunks:
+            return line
 
-            return f"{indent}{prefix}{equals}{formatted}{suffix}"
+        rebuilt_chunks: list[str] = []
+        changed = False
 
-        # Intentar con DECLARE sin = (añadir el valor)
-        m2 = _RE_DECLARE_NO_DEFAULT.match(stripped)
-        if m2:
-            var_name = m2.group(2)
-            if var_name not in params:
-                return line
+        for chunk in chunks:
+            m = _RE_SINGLE_DECLARE_ITEM.match(chunk.strip())
+            if not m:
+                rebuilt_chunks.append(chunk.strip())
+                continue
 
-            value = params[var_name]
-            if value is None:
-                return line
+            var_name = m.group(1)
+            as_kw = (m.group(2) + " ") if m.group(2) else ""
+            sql_type = m.group(3).strip()
 
-            formatted = self._format_value(value, stripped)
-            indent = line[:len(line) - len(line.lstrip())]
-            prefix = m2.group(1)
-            suffix = m2.group(3)
+            if var_name not in params or params[var_name] is None:
+                rebuilt_chunks.append(chunk.strip())
+                continue
 
-            return f"{indent}{prefix} = {formatted}{suffix}"
+            formatted = self._format_value(params[var_name], sql_type)
+            rebuilt_chunks.append(f"@{var_name} {as_kw}{sql_type} = {formatted}")
+            changed = True
 
-        return line
+        if not changed:
+            return line
+
+        semi = ";" if has_semicolon else ""
+        return f"{indent}DECLARE {', '.join(rebuilt_chunks)}{semi}{comment}"
 
     @staticmethod
-    def _format_value(value: Any, declare_line: str) -> str:
+    def _format_value(value: Any, sql_type: str) -> str:
         """
-        Formatea un valor de Python a su representación SQL,
-        usando el contexto de la línea DECLARE para decidir
-        si necesita comillas o no.
+        Formatea un valor de Python a su representación SQL usando el tipo
+        de la variable DECLARE para decidir si lleva comillas.
         """
-        # Detectar si el tipo es string (VARCHAR, NVARCHAR, CHAR, etc.)
-        upper_line = declare_line.upper()
+        upper_type = sql_type.upper()
         is_string_type = any(
-            t in upper_line
-            for t in ("VARCHAR", "NVARCHAR", "CHAR", "NCHAR")
+            t in upper_type
+            for t in ("VARCHAR", "NVARCHAR", "CHAR", "NCHAR", "DATE", "TIME")
         )
 
-        # Fechas Python → formato yyyyMMdd
         if isinstance(value, (date, datetime)):
             formatted = value.strftime("%Y%m%d")
             return f"'{formatted}'" if is_string_type else formatted
@@ -168,16 +157,14 @@ class SqlParameterInjector(ISqlTemplateEngine):
             return "1" if value else "0"
 
         if isinstance(value, str):
-            # Si viene como fecha ISO (YYYY-MM-DD), convertir a YYYYMMDD
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
                 value = value.replace("-", "")
-
-            # Si viene como mes (YYYY-MM), convertir a YYYYMM
-            if re.fullmatch(r"\d{4}-\d{2}", value):
+            elif re.fullmatch(r"\d{4}-\d{2}", value):
                 value = value.replace("-", "")
 
             if is_string_type:
-                return f"'{value}'"
+                escaped = value.replace("'", "''")
+                return f"'{escaped}'"
             return value
 
         if isinstance(value, (int, float)):
@@ -185,7 +172,7 @@ class SqlParameterInjector(ISqlTemplateEngine):
                 return f"'{value}'"
             return str(value)
 
-        # Fallback
         if is_string_type:
-            return f"'{value}'"
+            escaped = str(value).replace("'", "''")
+            return f"'{escaped}'"
         return str(value)

@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QGroupBox, QTableWidget, QTableWidgetItem, QHeaderView,
     QStackedWidget, QWidget, QMessageBox, QFrame, QScrollArea,
     QSizePolicy, QAbstractItemView, QFileDialog, QSpinBox,
+    QListWidget, QRadioButton, QButtonGroup,
 )
 
 from infrastructure.sql_parser import SqlParser
@@ -73,6 +74,7 @@ class ProcessWizardDialog(QDialog):
         self._current_step = 0
         self._detected_params = []
         self._detected_tables = []
+        self._imported_sp_definition: Optional[str] = None
 
         self._build_ui()
 
@@ -119,7 +121,6 @@ class ProcessWizardDialog(QDialog):
 
         # ---- Footer con navegación ----
         footer = QFrame()
-        footer.setStyleSheet("QFrame { border-top: 1px solid #EAE2D8; }")
         footer_layout = QHBoxLayout(footer)
         footer_layout.setContentsMargins(20, 10, 20, 10)
 
@@ -164,6 +165,7 @@ class ProcessWizardDialog(QDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
+        scroll.viewport().setStyleSheet("background-color: transparent;")
 
         content = QWidget()
         layout = QVBoxLayout(content)
@@ -177,7 +179,7 @@ class ProcessWizardDialog(QDialog):
         hint = QLabel(
             "Dale un nombre claro a tu proceso, elige el módulo y agrega una descripción corta."
         )
-        hint.setStyleSheet("color: #7A7268; font-size: 12px;")
+        hint.setStyleSheet("font-size: 12px;")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
@@ -211,7 +213,7 @@ class ProcessWizardDialog(QDialog):
 
         # SP generado (informativo)
         self.sp_label = QLabel("—")
-        self.sp_label.setStyleSheet("color: #7A7268; font-size: 11px; font-family: Consolas;")
+        self.sp_label.setStyleSheet("font-size: 11px; font-family: Consolas;")
         self.id_input.textChanged.connect(self._update_sp_label)
         form.addRow("SP que se generará:", self.sp_label)
 
@@ -242,7 +244,7 @@ class ProcessWizardDialog(QDialog):
             "Si usas DECLARE @VAR al inicio, el sistema detectará los parámetros automáticamente.\n"
             "También soporta el formato legado {{VAR}}."
         )
-        hint.setStyleSheet("color: #7A7268; font-size: 12px;")
+        hint.setStyleSheet("font-size: 12px;")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
@@ -256,10 +258,6 @@ class ProcessWizardDialog(QDialog):
         )
         self.sql_editor.setFontFamily("Consolas")
         self.sql_editor.setFontPointSize(11)
-        self.sql_editor.setStyleSheet(
-            "QTextEdit { background-color: #1A1A1A; color: #FFC38A; "
-            "border-radius: 6px; padding: 8px; }"
-        )
         layout.addWidget(self.sql_editor, 1)
 
         # Barra de acciones
@@ -270,8 +268,16 @@ class ProcessWizardDialog(QDialog):
         self.detect_btn.clicked.connect(self._on_detect)
         actions.addWidget(self.detect_btn)
 
+        self.import_sp_btn = QPushButton("📥  Importar SP existente")
+        self.import_sp_btn.setObjectName("SecondaryButton")
+        self.import_sp_btn.setToolTip(
+            "Carga un Stored Procedure que ya existe en BD para llamarlo con EXEC o copiar su código."
+        )
+        self.import_sp_btn.clicked.connect(self._on_import_existing_sp)
+        actions.addWidget(self.import_sp_btn)
+
         self.mode_label = QLabel("")
-        self.mode_label.setStyleSheet("color: #7A7268; font-size: 11px;")
+        self.mode_label.setStyleSheet("font-size: 11px;")
         actions.addWidget(self.mode_label)
 
         actions.addStretch()
@@ -287,6 +293,7 @@ class ProcessWizardDialog(QDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
+        scroll.viewport().setStyleSheet("background-color: transparent;")
 
         content = QWidget()
         layout = QVBoxLayout(content)
@@ -301,7 +308,7 @@ class ProcessWizardDialog(QDialog):
             "Estos son los parámetros que detectamos de tu SQL. Puedes ajustar la etiqueta,\n"
             "el tipo de control en el formulario, y si es obligatorio. También puedes agregar más."
         )
-        hint.setStyleSheet("color: #7A7268; font-size: 12px;")
+        hint.setStyleSheet("font-size: 12px;")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
@@ -354,6 +361,7 @@ class ProcessWizardDialog(QDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
+        scroll.viewport().setStyleSheet("background-color: transparent;")
 
         content = QWidget()
         layout = QVBoxLayout(content)
@@ -369,7 +377,7 @@ class ProcessWizardDialog(QDialog):
             "Puedes ajustar la etiqueta y el nombre del archivo de exportación.\n"
             "También puedes agregar tablas manualmente."
         )
-        hint.setStyleSheet("color: #7A7268; font-size: 12px;")
+        hint.setStyleSheet("font-size: 12px;")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
@@ -415,6 +423,7 @@ class ProcessWizardDialog(QDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
+        scroll.viewport().setStyleSheet("background-color: transparent;")
 
         content = QWidget()
         layout = QVBoxLayout(content)
@@ -429,7 +438,7 @@ class ProcessWizardDialog(QDialog):
             "Activa solo lo que necesites. Todo es opcional.\n"
             "Si no activas nada, el proceso solo ejecuta el SQL y muestra los resultados."
         )
-        hint.setStyleSheet("color: #7A7268; font-size: 12px;")
+        hint.setStyleSheet("font-size: 12px;")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
@@ -454,7 +463,6 @@ class ProcessWizardDialog(QDialog):
         # --- Separador ---
         sep1 = QFrame()
         sep1.setFrameShape(QFrame.HLine)
-        sep1.setStyleSheet("color: #EAE2D8;")
         layout.addWidget(sep1)
 
         # --- Email ---
@@ -471,13 +479,45 @@ class ProcessWizardDialog(QDialog):
         self.email_subject = QLineEdit()
         self.email_subject.setPlaceholderText("Asunto del correo (ej: Resultados {proceso})")
         email_layout.addRow("Asunto:", self.email_subject)
+
+        # Template HTML de correo
+        tpl_header = QHBoxLayout()
+        tpl_hint = QLabel(
+            "Opcional. Variables: {proceso_nombre}, {fecha}, {filas}, {export_password}, "
+            "{PARAMETRO}, {tabla_LABEL_filas}, {tabla_LABEL_ruta}"
+        )
+        tpl_hint.setStyleSheet("font-size: 11px;")
+        tpl_hint.setWordWrap(True)
+        tpl_header.addWidget(tpl_hint, 1)
+
+        load_html_btn = QPushButton("📂  Cargar .html")
+        load_html_btn.setObjectName("SecondaryButton")
+        load_html_btn.clicked.connect(self._load_email_template_file)
+        tpl_header.addWidget(load_html_btn)
+
+        tpl_box = QVBoxLayout()
+        tpl_box.setSpacing(4)
+        tpl_box.addLayout(tpl_header)
+
+        self.email_template_editor = QTextEdit()
+        self.email_template_editor.setPlaceholderText(
+            "<html>\n<body>\n"
+            "  <p>Proceso <b>{proceso_nombre}</b> completado el {fecha}.</p>\n"
+            "  <p>Filas generadas: {filas}</p>\n"
+            "</body>\n</html>"
+        )
+        self.email_template_editor.setFontFamily("Consolas")
+        self.email_template_editor.setFontPointSize(10)
+        self.email_template_editor.setMinimumHeight(140)
+        tpl_box.addWidget(self.email_template_editor)
+        email_layout.addRow("Template HTML:", tpl_box)
+
         self.email_group.setVisible(False)
         layout.addWidget(self.email_group)
 
         # --- Separador ---
         sep2 = QFrame()
         sep2.setFrameShape(QFrame.HLine)
-        sep2.setStyleSheet("color: #EAE2D8;")
         layout.addWidget(sep2)
 
         # --- SFTP / Cuenta ---
@@ -503,7 +543,6 @@ class ProcessWizardDialog(QDialog):
         # --- Separador ---
         sep3 = QFrame()
         sep3.setFrameShape(QFrame.HLine)
-        sep3.setStyleSheet("color: #EAE2D8;")
         layout.addWidget(sep3)
 
         # --- Contraseña ---
@@ -646,8 +685,73 @@ class ProcessWizardDialog(QDialog):
                 QMessageBox.warning(self, "SQL vacío", "Pega el SQL de tu proceso antes de continuar.")
                 self.sql_editor.setFocus()
                 return False
+            self._maybe_unwrap_sp_in_editor()
 
         return True
+
+    def _maybe_unwrap_sp_in_editor(self):
+        """Si el usuario pegó un CREATE/ALTER PROCEDURE completo, ofrece convertirlo a DECLARE + cuerpo."""
+        sql = self.sql_editor.toPlainText()
+        if not SqlParser.is_stored_procedure(sql):
+            return
+        unwrapped = SqlParser.unwrap_stored_procedure(sql)
+        if not unwrapped:
+            return
+        sp_name, body_sql = unwrapped
+        resp = QMessageBox.question(
+            self,
+            "Stored Procedure detectado",
+            f"Pegaste una definición completa de SP ({sp_name}).\n\n"
+            "Para que la aplicación pueda parametrizarlo y ejecutarlo sin errores de sintaxis, "
+            "se convertirá la cabecera en sentencias DECLARE y se mantendrá el cuerpo.\n\n"
+            "¿Convertir ahora?",
+            QMessageBox.Yes | QMessageBox.No,
+        )
+        if resp == QMessageBox.Yes:
+            self._imported_sp_definition = sql
+            self.sql_editor.setPlainText(body_sql)
+
+    def _load_email_template_file(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Seleccionar plantilla HTML", "", "Archivos HTML (*.html *.htm);;Todos (*.*)"
+        )
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                self.email_template_editor.setPlainText(f.read())
+        except Exception as exc:
+            QMessageBox.warning(self, "Error al leer archivo", str(exc))
+
+    def _on_import_existing_sp(self):
+        """Abre el selector para importar un Stored Procedure ya existente en BD."""
+        sps = []
+        if hasattr(self._svc, "list_existing_sps"):
+            sps = self._svc.list_existing_sps()
+
+        dlg = _ImportSpDialog(sps, self._svc, parent=self)
+        if dlg.exec() != QDialog.Accepted or not dlg.selected_info:
+            return
+
+        info = dlg.selected_info
+        self._imported_sp_definition = info.get("definition")
+        chosen_sql = info["exec_sql"] if dlg.use_exec_mode else info["body_sql"]
+        self.sql_editor.setPlainText(chosen_sql)
+
+        # Limpiar detección previa para que re-detecte automáticamente
+        self.params_table.setRowCount(0)
+        self.tables_table.setRowCount(0)
+        self._auto_detect_if_empty()
+
+        n_params = self.params_table.rowCount()
+        n_tables = self.tables_table.rowCount()
+        QMessageBox.information(
+            self,
+            "SP importado",
+            f"✅ SP '{info['sp_name']}' cargado correctamente.\n"
+            f"Parámetros detectados: {n_params}\n"
+            f"Tablas detectadas: {n_tables}",
+        )
 
     # ==================================================================
     # Detección automática
@@ -658,6 +762,9 @@ class ProcessWizardDialog(QDialog):
         if not sql.strip():
             QMessageBox.warning(self, "SQL vacío", "Escribe o pega tu SQL primero.")
             return
+
+        self._maybe_unwrap_sp_in_editor()
+        sql = self.sql_editor.toPlainText()
 
         mode = SqlParser.detect_mode(sql)
         mode_text = {
@@ -684,8 +791,10 @@ class ProcessWizardDialog(QDialog):
             for var in sorted(template_vars - existing):
                 self._add_param_row_data(var, var.replace("_", " ").title(), "text", "", True, "", True)
 
-        # Detectar tablas ##
+        # Detectar tablas (en el SQL o en la definición del SP importado si aplica)
         self._detected_tables = SqlParser.detect_final_tables(sql)
+        if not self._detected_tables and self._imported_sp_definition:
+            self._detected_tables = SqlParser.detect_final_tables(self._imported_sp_definition)
         self._fill_tables_table(self._detected_tables)
 
         n_params = self.params_table.rowCount()
@@ -727,6 +836,8 @@ class ProcessWizardDialog(QDialog):
                         )
 
                 self._detected_tables = SqlParser.detect_final_tables(sql)
+                if not self._detected_tables and self._imported_sp_definition:
+                    self._detected_tables = SqlParser.detect_final_tables(self._imported_sp_definition)
                 self._fill_tables_table(self._detected_tables)
 
     # ==================================================================
@@ -980,6 +1091,7 @@ class ProcessWizardDialog(QDialog):
         config = self._build_config()
         config_json = json.dumps(config, ensure_ascii=False, indent=2)
         sql_text = self.sql_editor.toPlainText()
+        email_html = self.email_template_editor.toPlainText().strip() or None
 
         ok, msg = self._svc.save_process(
             proceso_id=self.id_input.text().strip(),
@@ -988,6 +1100,7 @@ class ProcessWizardDialog(QDialog):
             descripcion=self.desc_input.toPlainText().strip(),
             config_json=config_json,
             sql_text=sql_text,
+            email_template_html=email_html,
             create_sp=True,
         )
 
@@ -1025,7 +1138,7 @@ class ProcessWizardDialog(QDialog):
             "Este es el JSON de configuración que se generará.\n"
             "Puedes editarlo directamente si necesitas opciones avanzadas."
         )
-        hint.setStyleSheet("color: #7A7268; font-size: 12px;")
+        hint.setStyleSheet("font-size: 12px;")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
@@ -1085,8 +1198,9 @@ class ProcessWizardDialog(QDialog):
         sp = raw.get("sp_name") or "—"
         self.sp_label.setText(sp)
 
-        # SQL
+        # SQL y Email Template
         self.sql_editor.setPlainText(raw.get("sql_text", ""))
+        self.email_template_editor.setPlainText(raw.get("email_template_html", ""))
 
         # Parsear config_json
         try:
@@ -1156,3 +1270,96 @@ class ProcessWizardDialog(QDialog):
             self.pwd_input.setVisible(True)
 
         self.gpg_cb.setChecked(config.get("gpg_encrypt", False))
+
+
+# ---------------------------------------------------------------------------
+class _ImportSpDialog(QDialog):
+    """Selector de Stored Procedure existente en SQL Server."""
+
+    def __init__(self, sp_names: list[str], admin_service, parent=None):
+        super().__init__(parent)
+        self._all_sps = sp_names
+        self._svc = admin_service
+        self.selected_info: Optional[dict] = None
+        self.use_exec_mode: bool = True
+
+        self.setWindowTitle("📥  Importar SP existente de BD")
+        self.resize(620, 480)
+        self._build_ui()
+
+    def _build_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+
+        hint = QLabel(
+            "Selecciona un Stored Procedure existente o escribe su nombre (ej: CRM.sp_mi_proceso):"
+        )
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Filtrar o escribir nombre exacto (schema.nombre)...")
+        self.search_input.textChanged.connect(self._filter_list)
+        layout.addWidget(self.search_input)
+
+        self.sp_list = QListWidget()
+        self.sp_list.addItems(self._all_sps)
+        self.sp_list.currentTextChanged.connect(self._on_list_select)
+        self.sp_list.itemDoubleClicked.connect(lambda _: self._on_accept())
+        layout.addWidget(self.sp_list, 1)
+
+        mode_box = QGroupBox("¿Cómo deseas incorporarlo?")
+        mode_layout = QVBoxLayout(mode_box)
+        self.exec_rb = QRadioButton(
+            "Llamar al SP existente (EXEC) — mantiene el SP original en BD como fuente de verdad"
+        )
+        self.exec_rb.setChecked(True)
+        self.copy_rb = QRadioButton(
+            "Copiar su código aquí — extrae los parámetros como DECLARE y trae el cuerpo SQL"
+        )
+        mode_layout.addWidget(self.exec_rb)
+        mode_layout.addWidget(self.copy_rb)
+        layout.addWidget(mode_box)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        import_btn = QPushButton("📥  Importar")
+        import_btn.setObjectName("PrimaryButton")
+        import_btn.clicked.connect(self._on_accept)
+        btn_row.addWidget(import_btn)
+
+        cancel_btn = QPushButton("Cancelar")
+        cancel_btn.setObjectName("SecondaryButton")
+        cancel_btn.clicked.connect(self.reject)
+        btn_row.addWidget(cancel_btn)
+        layout.addLayout(btn_row)
+
+    def _filter_list(self, text: str):
+        q = text.strip().lower()
+        self.sp_list.clear()
+        for sp in self._all_sps:
+            if not q or q in sp.lower():
+                self.sp_list.addItem(sp)
+
+    def _on_list_select(self, text: str):
+        if text:
+            self.search_input.blockSignals(True)
+            self.search_input.setText(text)
+            self.search_input.blockSignals(False)
+
+    def _on_accept(self):
+        current = self.sp_list.currentItem()
+        sp_name = (current.text() if current else "").strip() or self.search_input.text().strip()
+        if not sp_name:
+            QMessageBox.warning(self, "Selección requerida", "Selecciona o escribe el nombre de un SP.")
+            return
+
+        ok, info = self._svc.get_sp_info(sp_name)
+        if not ok:
+            QMessageBox.critical(self, "Error al leer SP", str(info))
+            return
+
+        self.selected_info = info
+        self.use_exec_mode = self.exec_rb.isChecked()
+        self.accept()

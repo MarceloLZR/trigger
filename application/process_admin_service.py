@@ -169,6 +169,14 @@ class ProcessAdminService:
         """Devuelve el nombre del SP asociado al proceso."""
         return self._repo.generate_sp_name(proceso_id)
 
+    def list_existing_sps(self) -> list[str]:
+        """Lista los Stored Procedures existentes en la BD."""
+        return self._repo.list_existing_sps()
+
+    def get_sp_info(self, sp_name: str) -> tuple[bool, dict | str]:
+        """Obtiene parámetros y SQL de un SP existente en la BD."""
+        return self._repo.get_sp_info(sp_name)
+
     # ------------------------------------------------------------------
     # Migración desde archivos
     # ------------------------------------------------------------------
