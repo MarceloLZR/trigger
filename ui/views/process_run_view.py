@@ -837,7 +837,9 @@ class ProcessRunView(QWidget):
 
         has_data = any(not r["df"].empty for r in results)
 
-        if not has_data:
+        if not self.process.final_tables:
+            self.console.append_log("✅ Proceso ejecutado correctamente (sin tablas de vista previa).")
+        elif not has_data:
             self.console.append_log("⚠️ No se generaron datos en ninguna tabla.")
         else:
             show_preview = self.current_export_options.get("show_preview", True)

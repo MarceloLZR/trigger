@@ -679,6 +679,11 @@ class DbProcessRepository(IProcessRepository):
             conn = self._cm.get_connection()
             cursor = conn.cursor()
 
+            cursor.execute("SELECT OBJECT_ID(?, 'P')", (sp_name,))
+            obj_row = cursor.fetchone()
+            if not obj_row or obj_row[0] is None:
+                return False, f"No se encontró el SP '{sp_name}' en la base de datos."
+
             cursor.execute(
                 """
                 SELECT
@@ -690,7 +695,7 @@ class DbProcessRepository(IProcessRepository):
                     par.is_output
                 FROM sys.parameters par
                 INNER JOIN sys.types t ON par.user_type_id = t.user_type_id
-                WHERE par.object_id = OBJECT_ID(?)
+                WHERE par.object_id = OBJECT_ID(?) AND par.parameter_id > 0
                 ORDER BY par.parameter_id
                 """,
                 (sp_name,),
@@ -702,14 +707,13 @@ class DbProcessRepository(IProcessRepository):
                 (sp_name,),
             )
             mod_row = cursor.fetchone()
-            if not mod_row or not mod_row[0]:
-                return False, f"No se encontró el SP '{sp_name}' en la base de datos."
-
-            definition = mod_row[0]
+            definition = (mod_row[0] if mod_row and mod_row[0] else "") or ""
 
             # Formatear parámetros SQL
             params_info: list[dict] = []
             for pname, tname, max_len, prec, scale, is_out in param_rows:
+                if not pname:
+                    continue
                 sql_type = self._format_sql_type(tname, max_len, prec, scale)
                 params_info.append({
                     "name": pname.lstrip("@"),
@@ -718,14 +722,15 @@ class DbProcessRepository(IProcessRepository):
                 })
 
             from infrastructure.sql_parser import SqlParser
-            unwrapped = SqlParser.unwrap_stored_procedure(definition)
+            unwrapped = SqlParser.unwrap_stored_procedure(definition) if definition else None
             body_sql = unwrapped[1] if unwrapped else definition
 
             # Intentar rescatar defaults desde la firma del SP si los tiene
-            parsed_sig_params = {
-                p.name.lower(): p.default_value
-                for p in SqlParser.detect_parameters(definition)
-            }
+            parsed_sig_params = (
+                {p.name.lower(): p.default_value for p in SqlParser.detect_parameters(definition)}
+                if definition
+                else {}
+            )
 
             # Construir script EXEC
             declare_lines: list[str] = []
@@ -755,7 +760,7 @@ class DbProcessRepository(IProcessRepository):
                 "parameters": params_info,
                 "definition": definition,
                 "exec_sql": "\n\n".join(exec_parts),
-                "body_sql": body_sql,
+                "body_sql": body_sql or f"EXEC {sp_name};",
             }
         except Exception as exc:
             return False, str(exc)

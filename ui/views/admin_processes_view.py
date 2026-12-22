@@ -69,6 +69,14 @@ class AdminProcessesView(QWidget):
         self.gen_sps_btn.clicked.connect(self._on_generate_all_sps)
         header.addWidget(self.gen_sps_btn)
 
+        self.register_sp_btn = QPushButton("⚡  Registrar SP existente")
+        self.register_sp_btn.setObjectName("SecondaryButton")
+        self.register_sp_btn.setToolTip(
+            "Registra rápidamente un Stored Procedure que ya existe en BD para ejecutarlo desde la app."
+        )
+        self.register_sp_btn.clicked.connect(self._on_register_sp)
+        header.addWidget(self.register_sp_btn)
+
         self.new_btn = QPushButton("＋  Nuevo proceso")
         self.new_btn.setObjectName("PrimaryButton")
         self.new_btn.clicked.connect(self._on_new)
@@ -173,6 +181,13 @@ class AdminProcessesView(QWidget):
         return self.table.item(self.table.currentRow(), 0).text()
 
     # ------------------------------------------------------------------
+    def _on_register_sp(self):
+        from ui.views.process_wizard_dialog import RegisterExistingSpDialog
+        dlg = RegisterExistingSpDialog(self._svc, parent=self)
+        if dlg.exec() == QDialog.Accepted:
+            self.refresh()
+            self.processes_changed.emit()
+
     def _on_new(self):
         from ui.views.process_wizard_dialog import ProcessWizardDialog
         dlg = ProcessWizardDialog(self._svc, parent=self)

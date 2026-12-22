@@ -30,7 +30,6 @@ from PySide6.QtWidgets import (
     QGroupBox, QTableWidget, QTableWidgetItem, QHeaderView,
     QStackedWidget, QWidget, QMessageBox, QFrame, QScrollArea,
     QSizePolicy, QAbstractItemView, QFileDialog, QSpinBox,
-    QListWidget, QRadioButton, QButtonGroup,
 )
 
 from infrastructure.sql_parser import SqlParser
@@ -74,7 +73,6 @@ class ProcessWizardDialog(QDialog):
         self._current_step = 0
         self._detected_params = []
         self._detected_tables = []
-        self._imported_sp_definition: Optional[str] = None
 
         self._build_ui()
 
@@ -267,14 +265,6 @@ class ProcessWizardDialog(QDialog):
         self.detect_btn.setObjectName("PrimaryButton")
         self.detect_btn.clicked.connect(self._on_detect)
         actions.addWidget(self.detect_btn)
-
-        self.import_sp_btn = QPushButton("📥  Importar SP existente")
-        self.import_sp_btn.setObjectName("SecondaryButton")
-        self.import_sp_btn.setToolTip(
-            "Carga un Stored Procedure que ya existe en BD para llamarlo con EXEC o copiar su código."
-        )
-        self.import_sp_btn.clicked.connect(self._on_import_existing_sp)
-        actions.addWidget(self.import_sp_btn)
 
         self.mode_label = QLabel("")
         self.mode_label.setStyleSheet("font-size: 11px;")
@@ -708,7 +698,6 @@ class ProcessWizardDialog(QDialog):
             QMessageBox.Yes | QMessageBox.No,
         )
         if resp == QMessageBox.Yes:
-            self._imported_sp_definition = sql
             self.sql_editor.setPlainText(body_sql)
 
     def _load_email_template_file(self):
@@ -722,36 +711,6 @@ class ProcessWizardDialog(QDialog):
                 self.email_template_editor.setPlainText(f.read())
         except Exception as exc:
             QMessageBox.warning(self, "Error al leer archivo", str(exc))
-
-    def _on_import_existing_sp(self):
-        """Abre el selector para importar un Stored Procedure ya existente en BD."""
-        sps = []
-        if hasattr(self._svc, "list_existing_sps"):
-            sps = self._svc.list_existing_sps()
-
-        dlg = _ImportSpDialog(sps, self._svc, parent=self)
-        if dlg.exec() != QDialog.Accepted or not dlg.selected_info:
-            return
-
-        info = dlg.selected_info
-        self._imported_sp_definition = info.get("definition")
-        chosen_sql = info["exec_sql"] if dlg.use_exec_mode else info["body_sql"]
-        self.sql_editor.setPlainText(chosen_sql)
-
-        # Limpiar detección previa para que re-detecte automáticamente
-        self.params_table.setRowCount(0)
-        self.tables_table.setRowCount(0)
-        self._auto_detect_if_empty()
-
-        n_params = self.params_table.rowCount()
-        n_tables = self.tables_table.rowCount()
-        QMessageBox.information(
-            self,
-            "SP importado",
-            f"✅ SP '{info['sp_name']}' cargado correctamente.\n"
-            f"Parámetros detectados: {n_params}\n"
-            f"Tablas detectadas: {n_tables}",
-        )
 
     # ==================================================================
     # Detección automática
@@ -791,10 +750,8 @@ class ProcessWizardDialog(QDialog):
             for var in sorted(template_vars - existing):
                 self._add_param_row_data(var, var.replace("_", " ").title(), "text", "", True, "", True)
 
-        # Detectar tablas (en el SQL o en la definición del SP importado si aplica)
+        # Detectar tablas
         self._detected_tables = SqlParser.detect_final_tables(sql)
-        if not self._detected_tables and self._imported_sp_definition:
-            self._detected_tables = SqlParser.detect_final_tables(self._imported_sp_definition)
         self._fill_tables_table(self._detected_tables)
 
         n_params = self.params_table.rowCount()
@@ -836,8 +793,6 @@ class ProcessWizardDialog(QDialog):
                         )
 
                 self._detected_tables = SqlParser.detect_final_tables(sql)
-                if not self._detected_tables and self._imported_sp_definition:
-                    self._detected_tables = SqlParser.detect_final_tables(self._imported_sp_definition)
                 self._fill_tables_table(self._detected_tables)
 
     # ==================================================================
@@ -1076,17 +1031,20 @@ class ProcessWizardDialog(QDialog):
                 self._update_step_indicator()
                 return
 
-        # Validar que haya al menos una tabla de resultado
+        # Confirmar si no hay tablas de resultado (válido para SPs que solo procesan en BD)
         if self.tables_table.rowCount() == 0:
-            QMessageBox.warning(
-                self, "Sin tablas de resultado",
-                "Tu proceso necesita al menos una tabla de resultado (## tabla).\n"
-                "Ve al paso 4 y agrega las tablas que genera tu SQL."
+            resp = QMessageBox.question(
+                self,
+                "Sin tablas de resultado",
+                "No definiste tablas de salida en el Paso 4.\n\n"
+                "¿Deseas guardar el proceso de todas formas (solo ejecución del SQL/SP sin preview ni exportación)?",
+                QMessageBox.Yes | QMessageBox.No,
             )
-            self._current_step = 3
-            self.stack.setCurrentIndex(3)
-            self._update_step_indicator()
-            return
+            if resp != QMessageBox.Yes:
+                self._current_step = 3
+                self.stack.setCurrentIndex(3)
+                self._update_step_indicator()
+                return
 
         config = self._build_config()
         config_json = json.dumps(config, ensure_ascii=False, indent=2)
@@ -1273,93 +1231,198 @@ class ProcessWizardDialog(QDialog):
 
 
 # ---------------------------------------------------------------------------
-class _ImportSpDialog(QDialog):
-    """Selector de Stored Procedure existente en SQL Server."""
+class RegisterExistingSpDialog(QDialog):
+    """
+    Registro rápido de un Stored Procedure que ya existe en BD.
+    Solo pide el nombre del SP, módulo, nombre e ID del proceso, sin consultas pesadas.
+    """
 
-    def __init__(self, sp_names: list[str], admin_service, parent=None):
+    def __init__(self, admin_service, parent=None):
         super().__init__(parent)
-        self._all_sps = sp_names
         self._svc = admin_service
-        self.selected_info: Optional[dict] = None
-        self.use_exec_mode: bool = True
+        self._id_edited_manually = False
+        self._name_edited_manually = False
 
-        self.setWindowTitle("📥  Importar SP existente de BD")
-        self.resize(620, 480)
+        self.setWindowTitle("⚡  Registrar SP existente")
+        self.resize(540, 360)
         self._build_ui()
 
     def _build_ui(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(10)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 20, 24, 20)
+        root.setSpacing(12)
+
+        title = QLabel("⚡  Registrar Stored Procedure existente")
+        title.setStyleSheet("font-size: 17px; font-weight: 700;")
+        root.addWidget(title)
 
         hint = QLabel(
-            "Selecciona un Stored Procedure existente o escribe su nombre (ej: CRM.sp_mi_proceso):"
+            "Escribe el nombre del SP que ya existe en SQL Server para registrarlo como proceso.\n"
+            "Se ejecutará directo con EXEC sin duplicar objetos en BD."
         )
+        hint.setStyleSheet("font-size: 12px;")
         hint.setWordWrap(True)
-        layout.addWidget(hint)
+        root.addWidget(hint)
 
-        self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("Filtrar o escribir nombre exacto (schema.nombre)...")
-        self.search_input.textChanged.connect(self._filter_list)
-        layout.addWidget(self.search_input)
+        form = QFormLayout()
+        form.setSpacing(10)
+        form.setLabelAlignment(Qt.AlignRight)
 
-        self.sp_list = QListWidget()
-        self.sp_list.addItems(self._all_sps)
-        self.sp_list.currentTextChanged.connect(self._on_list_select)
-        self.sp_list.itemDoubleClicked.connect(lambda _: self._on_accept())
-        layout.addWidget(self.sp_list, 1)
+        self.sp_input = QLineEdit()
+        self.sp_input.setPlaceholderText("ej: CRM.sp_mi_proceso")
+        self.sp_input.textChanged.connect(self._on_sp_text_changed)
+        form.addRow("Nombre del SP *:", self.sp_input)
 
-        mode_box = QGroupBox("¿Cómo deseas incorporarlo?")
-        mode_layout = QVBoxLayout(mode_box)
-        self.exec_rb = QRadioButton(
-            "Llamar al SP existente (EXEC) — mantiene el SP original en BD como fuente de verdad"
+        self.modulo_input = QComboBox()
+        self.modulo_input.setEditable(True)
+        self.modulo_input.addItems(["CMR", "GobiernoDatos", "Modelos", "Riesgos", "Comercial"])
+        self.modulo_input.setCurrentText("CMR")
+        self.modulo_input.currentTextChanged.connect(self._sync_auto_id)
+        form.addRow("Módulo *:", self.modulo_input)
+
+        self.nombre_input = QLineEdit()
+        self.nombre_input.setPlaceholderText("Nombre visible en la app")
+        self.nombre_input.textEdited.connect(self._on_name_edited)
+        self.nombre_input.textChanged.connect(self._sync_auto_id)
+        form.addRow("Nombre del proceso *:", self.nombre_input)
+
+        self.id_input = QLineEdit()
+        self.id_input.setPlaceholderText("ej: CMR/Mi Proceso")
+        self.id_input.textEdited.connect(self._on_id_edited)
+        form.addRow("ID del proceso *:", self.id_input)
+
+        self.desc_input = QLineEdit()
+        self.desc_input.setPlaceholderText("Descripción breve (opcional)")
+        form.addRow("Descripción:", self.desc_input)
+
+        root.addLayout(form)
+
+        self.detect_params_cb = QCheckBox(
+            "Detectar parámetros y tablas ## del SP en BD (opcional; desmarcar para registro directo)"
         )
-        self.exec_rb.setChecked(True)
-        self.copy_rb = QRadioButton(
-            "Copiar su código aquí — extrae los parámetros como DECLARE y trae el cuerpo SQL"
-        )
-        mode_layout.addWidget(self.exec_rb)
-        mode_layout.addWidget(self.copy_rb)
-        layout.addWidget(mode_box)
+        self.detect_params_cb.setChecked(False)
+        root.addWidget(self.detect_params_cb)
+
+        root.addStretch()
 
         btn_row = QHBoxLayout()
         btn_row.addStretch()
-        import_btn = QPushButton("📥  Importar")
-        import_btn.setObjectName("PrimaryButton")
-        import_btn.clicked.connect(self._on_accept)
-        btn_row.addWidget(import_btn)
+        save_btn = QPushButton("💾  Registrar SP")
+        save_btn.setObjectName("PrimaryButton")
+        save_btn.clicked.connect(self._on_save)
+        btn_row.addWidget(save_btn)
 
         cancel_btn = QPushButton("Cancelar")
         cancel_btn.setObjectName("SecondaryButton")
         cancel_btn.clicked.connect(self.reject)
         btn_row.addWidget(cancel_btn)
-        layout.addLayout(btn_row)
+        root.addLayout(btn_row)
 
-    def _filter_list(self, text: str):
-        q = text.strip().lower()
-        self.sp_list.clear()
-        for sp in self._all_sps:
-            if not q or q in sp.lower():
-                self.sp_list.addItem(sp)
+    def _on_name_edited(self):
+        self._name_edited_manually = bool(self.nombre_input.text().strip())
 
-    def _on_list_select(self, text: str):
-        if text:
-            self.search_input.blockSignals(True)
-            self.search_input.setText(text)
-            self.search_input.blockSignals(False)
+    def _on_id_edited(self):
+        self._id_edited_manually = bool(self.id_input.text().strip())
 
-    def _on_accept(self):
-        current = self.sp_list.currentItem()
-        sp_name = (current.text() if current else "").strip() or self.search_input.text().strip()
+    def _on_sp_text_changed(self, text: str):
+        sp = text.strip()
+        if not sp or self._name_edited_manually:
+            return
+        short = sp.split(".")[-1].strip("[]")
+        pretty = short.replace("sp_", "", 1).replace("_", " ").strip().title() or short
+        self.nombre_input.blockSignals(True)
+        self.nombre_input.setText(pretty)
+        self.nombre_input.blockSignals(False)
+        self._sync_auto_id()
+
+    def _sync_auto_id(self):
+        if self._id_edited_manually:
+            return
+        mod = self.modulo_input.currentText().strip()
+        nom = self.nombre_input.text().strip()
+        if mod and nom:
+            self.id_input.blockSignals(True)
+            self.id_input.setText(f"{mod}/{nom}")
+            self.id_input.blockSignals(False)
+
+    def _on_save(self):
+        sp_name = self.sp_input.text().strip()
+        modulo = self.modulo_input.currentText().strip()
+        nombre = self.nombre_input.text().strip()
+        proceso_id = self.id_input.text().strip()
+        descripcion = self.desc_input.text().strip()
+
         if not sp_name:
-            QMessageBox.warning(self, "Selección requerida", "Selecciona o escribe el nombre de un SP.")
+            QMessageBox.warning(self, "Campo requerido", "Ingresa el nombre del SP.")
+            self.sp_input.setFocus()
+            return
+        if not modulo or not nombre or not proceso_id:
+            QMessageBox.warning(self, "Campos requeridos", "Módulo, Nombre e ID son obligatorios.")
             return
 
-        ok, info = self._svc.get_sp_info(sp_name)
-        if not ok:
-            QMessageBox.critical(self, "Error al leer SP", str(info))
-            return
+        sql_text = f"EXEC {sp_name};"
+        parameters = []
+        final_tables = []
 
-        self.selected_info = info
-        self.use_exec_mode = self.exec_rb.isChecked()
-        self.accept()
+        if self.detect_params_cb.isChecked() and hasattr(self._svc, "get_sp_info"):
+            try:
+                ok, info = self._svc.get_sp_info(sp_name)
+                if not ok:
+                    resp = QMessageBox.question(
+                        self,
+                        "SP no verificado",
+                        f"{info}\n\n¿Deseas registrarlo igualmente como 'EXEC {sp_name};'?",
+                        QMessageBox.Yes | QMessageBox.No,
+                    )
+                    if resp != QMessageBox.Yes:
+                        return
+                else:
+                    sql_text = info.get("exec_sql") or sql_text
+                    for p in SqlParser.detect_parameters(sql_text):
+                        param_dict = {
+                            "name": p.name,
+                            "label": p.suggested_label,
+                            "type": p.suggested_ui_type,
+                            "required": True,
+                            "visible": True,
+                        }
+                        if p.default_value:
+                            param_dict["default"] = p.default_value
+                        parameters.append(param_dict)
+
+                    definition = info.get("definition") or ""
+                    if definition:
+                        for t in SqlParser.detect_final_tables(definition):
+                            final_tables.append({"table": t.table, "label": t.label})
+            except Exception as exc:
+                QMessageBox.warning(self, "Aviso", f"No se pudo inspeccionar el SP: {exc}")
+
+        config = {
+            "name": nombre,
+            "module": modulo,
+            "description": descripcion,
+            "parameters": parameters,
+            "final_tables": final_tables,
+            "show_preview": bool(final_tables),
+        }
+
+        ok, msg = self._svc.save_process(
+            proceso_id=proceso_id,
+            nombre=nombre,
+            modulo=modulo,
+            descripcion=descripcion,
+            config_json=json.dumps(config, ensure_ascii=False, indent=2),
+            sql_text=sql_text,
+            create_sp=False,
+            sp_name=sp_name,
+        )
+
+        if ok:
+            QMessageBox.information(
+                self,
+                "✅  SP registrado",
+                f"Se registró '{nombre}' apuntando a '{sp_name}'.",
+            )
+            self.accept()
+        else:
+            QMessageBox.critical(self, "Error al registrar", msg)

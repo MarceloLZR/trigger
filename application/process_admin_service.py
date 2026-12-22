@@ -51,10 +51,12 @@ class ProcessAdminService:
         usuario: Optional[str] = None,
         email_template_html: Optional[str] = None,
         create_sp: bool = True,
+        sp_name: Optional[str] = None,
     ) -> tuple[bool, str]:
         """
         Valida y guarda un proceso en la BD.
         Si create_sp=True (por defecto), crea o actualiza el SP asociado.
+        Si create_sp=False y se pasa `sp_name`, registra ese SP existente sin crear uno nuevo.
 
         Retorna (True, "") si todo fue bien, o (False, "mensaje de error") si no.
         """
@@ -94,8 +96,12 @@ class ProcessAdminService:
         config["description"] = descripcion
         config_json_final = json.dumps(config, ensure_ascii=False, indent=2)
 
-        # Generar nombre del SP
-        sp_name = self._repo.generate_sp_name(proceso_id) if create_sp else None
+        # Generar o conservar nombre del SP
+        resolved_sp_name = (
+            self._repo.generate_sp_name(proceso_id)
+            if create_sp
+            else (sp_name.strip() if sp_name and sp_name.strip() else None)
+        )
 
         try:
             self._repo.save(
@@ -106,7 +112,7 @@ class ProcessAdminService:
                 config_json=config_json_final,
                 sql_text=sql_text,
                 usuario=usuario,
-                sp_name=sp_name,
+                sp_name=resolved_sp_name,
                 email_template_html=email_template_html or None,
             )
         except Exception as exc:
