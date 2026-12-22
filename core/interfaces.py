@@ -10,7 +10,7 @@ from abc import ABC, abstractmethod
 from typing import Any
 import pandas as pd
 
-from core.models import ProcessDefinition, Workflow
+from core.models import ExecutionRecord, ProcessDefinition, Workflow
 
 
 class IConnectionProvider(ABC):
@@ -36,6 +36,24 @@ class IProcessRepository(ABC):
 class IWorkflowRepository(ABC):
     @abstractmethod
     def load_all(self) -> list[Workflow]:
+        ...
+
+
+class IHistoryRepository(ABC):
+    @abstractmethod
+    def record_execution(self, record: ExecutionRecord) -> None:
+        ...
+
+    @abstractmethod
+    def get_history(self, limit: int = 200) -> list[dict]:
+        ...
+
+    @abstractmethod
+    def get_last_state(self, process_id: str) -> dict[str, Any]:
+        ...
+
+    @abstractmethod
+    def get_last_params(self, process_id: str) -> dict[str, Any]:
         ...
 
 

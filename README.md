@@ -41,7 +41,7 @@ driver sin tocar una sola vista.
 | Patrón | Clase | Propósito |
 |---|---|---|
 | Singleton | `ConnectionManager` | una única conexión SQL Server reutilizada por todos los procesos |
-| Repository | `ProcessRepository`, `WorkflowRepository` | abstraen la lectura de carpetas/JSON |
+| Repository | `DbProcessRepository`, `DbApplicationRepository` | persisten procesos, workflows e historial en SQL Server |
 | Factory + Strategy | `ParameterWidgetFactory` | crea el widget correcto según `type` del parámetro |
 | Template/Engine | `SqlTemplateEngine` | reemplaza `{{VAR}}` en el SQL |
 | Command (implícito) | pasos de `Workflow` / `WorkflowRunner` | cada paso es una unidad ejecutable, ordenable y cancelable |
@@ -89,11 +89,8 @@ sql_automation_suite/
 │   ├── CMR/ResultadosQubo/{process.json, query.sql}
 │   ├── GobiernoDatos/CalidadDatos/{process.json, query.sql}
 │   └── Modelos/Riesgo/{process.json, query.sql}
-├── workflows/
-│   └── cierre_mensual.json
-├── history/                          # se genera en tiempo de ejecución
-│   ├── history.jsonl
-│   └── last_parameters.json
+├── workflows/                        # origen para importar workflows heredados
+├── history/                          # origen para importar historial heredado
 └── requirements.txt
 ```
 
@@ -106,7 +103,7 @@ Usuario navega:  Dashboard → Módulo (CMR) → Proceso (Resultados QUBO)
         MainWindow._open_process(id) --------------------------┐
                                     │                            │
                                     ▼                            │
-        ProcessRepository.get_by_id(id) → ProcessDefinition      │
+        DbProcessRepository.get_by_id(id) → ProcessDefinition     │
                                     │                            │
                                     ▼                            │
         ProcessRunView.set_process(process)                      │
@@ -119,7 +116,7 @@ Usuario navega:  Dashboard → Módulo (CMR) → Proceso (Resultados QUBO)
                                     │                                  │
                                     ▼                                    │
         ProcessWorker (QThread) ------------------------------------------
-            1. lee query.sql
+            1. usa el SQL almacenado en `APP.PROCESOS`
             2. SqlTemplateEngine.render(sql, params)   -> reemplaza {{VAR}}
             3. ConnectionManager.get_connection()      -> reutiliza conexión
             4. cursor.execute(sql) por cada batch (separado por GO)
@@ -181,13 +178,13 @@ Workflow:
     id, name, description
     steps: list[WorkflowStep(process_id, param_overrides)]
 
-ExecutionRecord:            # persistido en history/history.jsonl
+ExecutionRecord:            # persistido en APP.EJECUCIONES_HISTORIAL
     process_id, process_name, started_at, finished_at,
     duration_seconds, row_count, status, error_message,
     parameters_used
 ```
 
-## 7. Cómo agregar un proceso nuevo (sin tocar Python)
+## 7. Procesos y migración de configuraciones locales
 
 ```
 processes/
@@ -198,15 +195,12 @@ processes/
             icon.png          <- opcional
 ```
 
-1. Copiar una carpeta de ejemplo (p. ej. `processes/CMR/ResultadosQubo`).
-2. Escribir el `.sql` reemplazando valores fijos por `{{NOMBRE_VARIABLE}}`.
-3. Editar `process.json` con el mismo nombre de variable en `parameters`.
-4. Asegurarse de que el script deje el resultado en una tabla temporal y
-   que ese nombre coincida con `"final_table"`.
-5. Reiniciar la app (o agregar un botón "Recargar procesos", ver sección 9).
-
-La app detecta la carpeta automáticamente vía `ProcessRepository.load_all()`,
-que hace `rglob("process.json")` sobre `/processes`.
+Los procesos se cargan desde SQL Server (`APP.PROCESOS`). Si la tabla está
+vacía, la app importa los procesos locales una vez como migración inicial.
+Después, SQL Server es la fuente de verdad. Para crear o editar procesos usa
+la pantalla **Administración de procesos**. La estructura de archivos anterior
+se conserva como formato de importación heredado, no como almacenamiento de
+ejecución.
 
 ### Ejemplo de `process.json`
 
@@ -240,7 +234,10 @@ HAVING DATEDIFF(DAY, MAX(FECHA_TRANSACCION), GETDATE()) > {{DIAS_INACTIVIDAD}};
 
 ## 8. Cómo crear un Workflow nuevo
 
-Crear un archivo en `workflows/<nombre>.json`:
+Los workflows se cargan desde `APP.WORKFLOWS`. Durante la migración inicial,
+los archivos `workflows/*.json` se importan a esa tabla; los workflows nuevos
+deben insertarse allí para que queden compartidos entre instalaciones. Cada
+workflow conserva esta estructura:
 
 ```json
 {
@@ -258,6 +255,12 @@ Crear un archivo en `workflows/<nombre>.json`:
 (con `/`, tal como aparece en `ProcessDefinition.id`).
 Los `parameters` definidos aquí sobrescriben los "últimos parámetros
 usados" guardados por `HistoryService` para ese proceso.
+
+El historial de ejecuciones y los últimos parámetros se guardan en
+`APP.EJECUCIONES_HISTORIAL` y `APP.ULTIMOS_PARAMETROS`. Los archivos JSON
+heredados se importan una sola vez; la aplicación no los usa para lecturas
+ni escrituras normales. `config/settings.json` permanece local porque contiene
+los datos necesarios para establecer la conexión inicial a SQL Server.
 
 ## 9. Extensiones sugeridas (siguientes pasos)
 

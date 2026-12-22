@@ -172,9 +172,6 @@ class ProcessRunView(QWidget):
                 item.widget().deleteLater()
 
         last_state = self.history_service.get_last_state(process.id)
-        if hasattr(self.history_service, 'get_last_params') and last_state == {}:
-            # Support backwards compatibility if it exists
-            pass
         last_values = last_state.get("parameters", {})
         last_export_opts = last_state.get("export_options", {})
 

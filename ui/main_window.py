@@ -17,9 +17,8 @@ from PySide6.QtWidgets import (
 
 from core.models import ProcessDefinition
 from infrastructure.db.connection_manager import ConnectionManager
+from infrastructure.db_application_repository import DbApplicationRepository
 from infrastructure.db_process_repository import DbProcessRepository
-from infrastructure.process_repository import ProcessRepository
-from infrastructure.workflow_repository import WorkflowRepository
 from application.process_admin_service import ProcessAdminService
 from infrastructure.sql_template_engine import SqlTemplateEngine
 from infrastructure.sql_parameter_injector import SqlParameterInjector
@@ -62,21 +61,21 @@ class MainWindow(QMainWindow):
         self.process_repository = DbProcessRepository(
             self.connection_manager, current_user=self._get_current_user()
         )
-        # Repositorio de archivos — solo para migración inicial
-        self._file_process_repository = ProcessRepository(PROJECT_ROOT / "processes")
-        self.workflow_repository = WorkflowRepository(PROJECT_ROOT / "workflows")
+        self.application_repository = DbApplicationRepository(
+            self.connection_manager, current_user=self._get_current_user()
+        )
         self.template_engine = SqlParameterInjector(template_fallback=SqlTemplateEngine())
         self.excel_exporter = ExcelExporter()
         self.csv_exporter = CsvExporter()
         self.email_sender = EmailSender()
-        self.history_service = HistoryService()
+        self.history_service = HistoryService(self.application_repository)
         self.process_admin_service = ProcessAdminService(self.process_repository)
 
         # Migración automática si BD está vacía
         self._run_migration_if_needed()
 
         self.processes: list[ProcessDefinition] = self.process_repository.load_all()
-        self.workflows = self.workflow_repository.load_all()
+        self.workflows = self.application_repository.load_all()
 
         self._build_ui()
         self._reload_data()
@@ -200,7 +199,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     def _reload_data(self):
         self.processes = self.process_repository.load_all()
-        self.workflows = self.workflow_repository.load_all()
+        self.workflows = self.application_repository.load_all()
         self.dashboard_view.set_processes(self.processes)
         self.quick_execution_view.set_processes(self.processes)
         self.workflows_view.set_workflows(self.workflows)
@@ -234,20 +233,36 @@ class MainWindow(QMainWindow):
         return os.environ.get("USERNAME") or os.environ.get("USER") or "sistema"
 
     def _run_migration_if_needed(self):
-        """Migra procesos desde archivos a BD si la BD está vacía."""
+        """Migra los datos locales heredados a BD sin usarlos en tiempo de ejecución."""
         try:
             n, errors = self.process_admin_service.migrate_from_files(
                 PROJECT_ROOT / "processes",
                 usuario=self._get_current_user(),
             )
-            if n > 0:
+            data_count, data_errors = self.application_repository.migrate_local_files(
+                PROJECT_ROOT / "history" / "history.jsonl",
+                PROJECT_ROOT / "history" / "last_parameters.json",
+                PROJECT_ROOT / "workflows",
+            )
+            errors.extend(data_errors)
+            if n > 0 or data_count > 0 or errors:
                 from PySide6.QtWidgets import QMessageBox
-                msg = f"✅  Migración completada: {n} proceso(s) importados a BD_NEGOCIO."
+                msg = (
+                    f"Migración completada: {n} proceso(s) y "
+                    f"{data_count} elemento(s) de historial/parámetros/workflows importados."
+                )
                 if errors:
-                    msg += f"\n\n⚠️  {len(errors)} error(s):\n" + "\n".join(errors[:5])
-                QMessageBox.information(None, "Migración inicial", msg)
+                    msg += f"\n\nAdvertencias ({len(errors)}):\n" + "\n".join(errors[:8])
+                    QMessageBox.warning(None, "Migración inicial", msg)
+                else:
+                    QMessageBox.information(None, "Migración inicial", msg)
         except Exception as exc:
-            print(f"[MainWindow] Error en migración: {exc}")
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.critical(
+                None,
+                "Error de migración",
+                f"No fue posible completar la migración de datos a SQL Server:\n{exc}",
+            )
 
     def _open_module(self, module_name: str):
         self.module_view.set_module(module_name, self.processes)
