@@ -10,12 +10,12 @@ import sys
 from PySide6.QtWidgets import QApplication
 
 from ui.main_window import MainWindow
-from ui.theme import get_stylesheet
+from ui.theme import apply_theme
 
 
 def main():
     app = QApplication(sys.argv)
-    app.setStyleSheet(get_stylesheet("light"))
+    apply_theme(app, "light")
     app.setApplicationName("SQL Automation Suite")
 
     window = MainWindow()

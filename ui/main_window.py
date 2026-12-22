@@ -28,7 +28,7 @@ from infrastructure.csv_exporter import CsvExporter
 from infrastructure.email_sender import EmailSender
 from application.history_service import HistoryService
 
-from ui.theme import get_stylesheet
+from ui.theme import apply_theme
 from ui.views.dashboard_view import DashboardView
 from ui.views.module_processes_view import ModuleProcessesView
 from ui.views.process_run_view import ProcessRunView
@@ -271,5 +271,5 @@ class MainWindow(QMainWindow):
 
     def _toggle_theme(self):
         self.theme = "dark" if self.theme == "light" else "light"
-        QApplication.instance().setStyleSheet(get_stylesheet(self.theme))
+        apply_theme(QApplication.instance(), self.theme)
         self.theme_btn.setText("☀️ Tema claro" if self.theme == "dark" else "🌙 Tema oscuro")

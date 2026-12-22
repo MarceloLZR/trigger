@@ -21,8 +21,8 @@ como único color cálido de la interfaz.
 # ---------------------------------------------------------------------------
 LIGHT_QSS = """
 /* === BASE === */
-QMainWindow, QDialog { background-color: #F7F5F2; color: #1A1A1A; font-family: 'Segoe UI', Arial; font-size: 13px; }
 QWidget { background-color: transparent; color: #1A1A1A; font-family: 'Segoe UI', Arial; font-size: 13px; }
+QMainWindow, QDialog { background-color: #F7F5F2; color: #1A1A1A; font-family: 'Segoe UI', Arial; font-size: 13px; }
 QMainWindow > QWidget { background-color: #F7F5F2; }
 QScrollArea, QScrollArea > QWidget > QWidget { background-color: transparent; border: none; }
 QStackedWidget { background-color: transparent; }
@@ -127,8 +127,8 @@ QMessageBox QPushButton:pressed {background-color: #A34400;}
 # --------------------------------------------------------------------------- 
 DARK_QSS = """
 /* === BASE === */
-QMainWindow, QDialog { background-color: #14161A; color: #EDEDEF; font-family: 'Segoe UI', Arial; font-size: 13px; }
 QWidget { background-color: transparent; color: #EDEDEF; font-family: 'Segoe UI', Arial; font-size: 13px; }
+QMainWindow, QDialog { background-color: #14161A; color: #EDEDEF; font-family: 'Segoe UI', Arial; font-size: 13px; }
 QMainWindow > QWidget { background-color: #14161A; }
 QScrollArea, QScrollArea > QWidget > QWidget { background-color: transparent; border: none; }
 QStackedWidget { background-color: transparent; }
@@ -231,3 +231,13 @@ QMessageBox QPushButton:pressed {background-color: #CC5500;}
 
 def get_stylesheet(theme: str = "light") -> str:
     return DARK_QSS if theme == "dark" else LIGHT_QSS
+
+
+def apply_theme(app, theme: str = "light") -> None:
+    """Aplica el stylesheet y sincroniza el ColorScheme de Qt (Windows 11 light/dark)."""
+    from PySide6.QtCore import Qt
+
+    hints = app.styleHints() if hasattr(app, "styleHints") else None
+    if hints is not None and hasattr(hints, "setColorScheme") and hasattr(Qt, "ColorScheme"):
+        hints.setColorScheme(Qt.ColorScheme.Dark if theme == "dark" else Qt.ColorScheme.Light)
+    app.setStyleSheet(get_stylesheet(theme))
