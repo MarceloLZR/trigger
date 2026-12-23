@@ -42,6 +42,8 @@ import os
 from pathlib import Path
 from typing import Optional
 
+import pyodbc
+
 from core.interfaces import IProcessRepository
 from core.models import ProcessDefinition
 
@@ -669,6 +671,74 @@ class DbProcessRepository(IProcessRepository):
         except Exception as exc:
             print(f"[DbProcessRepository] Error en list_existing_sps: {exc}")
             return []
+
+    def register_scheduled_process(
+        self,
+        nombre_proceso: str,
+        sp_name: str,
+        frecuencia: str,
+        horas: str,
+        dias_semana: str = "",
+        dias_mes: str = "",
+        fecha_especifica: str = "",
+        fecha_inicio: str = "",
+        fecha_fin: str = "",
+        intervalo: Optional[int] = None,
+        fecha_referencia: str = "",
+        orden_ejecucion: int = 100,
+        observacion: str = "",
+        usuario: Optional[str] = None,
+    ) -> tuple[bool, str]:
+        """Invoca AUT.SP_REGISTRAR_PROCESO para crear o reutilizar una programación."""
+        schema_name, procedure_name = sp_name.rsplit(".", 1)
+        schema_name = schema_name.strip("[] ")
+        procedure_name = procedure_name.strip("[] ")
+
+        try:
+            conn = self._cm.get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                EXEC AUT.SP_REGISTRAR_PROCESO
+                    @NOMBRE_PROCESO=?,
+                    @ESQUEMA_SP=?,
+                    @NOMBRE_SP=?,
+                    @FRECUENCIA=?,
+                    @HORAS=?,
+                    @DIAS_SEMANA=?,
+                    @DIAS_MES=?,
+                    @FECHA_ESPECIFICA=?,
+                    @FECHA_INICIO=?,
+                    @FECHA_FIN=?,
+                    @INTERVALO=?,
+                    @FECHA_REFERENCIA=?,
+                    @ORDEN_EJECUCION=?,
+                    @OBSERVACION=?
+                """,
+                (
+                    nombre_proceso, schema_name, procedure_name, frecuencia, horas,
+                    dias_semana or None, dias_mes or None,
+                    fecha_especifica or None, fecha_inicio or None, fecha_fin or None,
+                    intervalo, fecha_referencia or None,
+                    orden_ejecucion, observacion or None,
+                ),
+            )
+
+            while True:
+                try:
+                    row = cursor.fetchone()
+                    if row:
+                        message = str(row[0]).strip()
+                        if message:
+                            return True, message
+                except pyodbc.Error:
+                    pass
+                if not cursor.nextset():
+                    break
+
+            return True, "Programacion registrada."
+        except Exception as exc:
+            return False, str(exc)
 
     def get_sp_info(self, sp_name: str) -> tuple[bool, dict | str]:
         """

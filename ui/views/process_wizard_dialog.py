@@ -1426,3 +1426,189 @@ class RegisterExistingSpDialog(QDialog):
             self.accept()
         else:
             QMessageBox.critical(self, "Error al registrar", msg)
+
+
+# ---------------------------------------------------------------------------
+class ScheduleProcessDialog(QDialog):
+    """Configura una ejecución automática para un proceso respaldado por SP."""
+
+    FREQUENCIES = [
+        "DIARIO",
+        "SEMANAL",
+        "DIAS_HABILES",
+        "FIN_SEMANA",
+        "MENSUAL",
+        "PRIMER_DIA_MES",
+        "ULTIMO_DIA_MES",
+        "FECHA_ESPECIFICA",
+        "CADA_N_DIAS",
+        "CADA_N_HORAS",
+    ]
+
+    def __init__(self, admin_service, proceso_id: str, raw_data: dict, parent=None):
+        super().__init__(parent)
+        self._svc = admin_service
+        self._proceso_id = proceso_id
+        self._raw = raw_data
+
+        self.setWindowTitle("Programar ejecución automática")
+        self.resize(620, 560)
+        self._build_ui()
+
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 20, 24, 20)
+        root.setSpacing(12)
+
+        title = QLabel("🕑  Programar ejecución automática")
+        title.setStyleSheet("font-size: 17px; font-weight: 700;")
+        root.addWidget(title)
+
+        hint = QLabel(
+            f"Proceso: {self._raw.get('nombre', '')}\n"
+            f"SP: {self._raw.get('sp_name', '')}"
+        )
+        hint.setStyleSheet("font-family: Consolas; font-size: 11px;")
+        hint.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        root.addWidget(hint)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+
+        self.frequency_input = QComboBox()
+        self.frequency_input.addItems(self.FREQUENCIES)
+        self.frequency_input.currentTextChanged.connect(self._update_fields)
+        form.addRow("Frecuencia *:", self.frequency_input)
+
+        self.hours_input = QLineEdit()
+        self.hours_input.setPlaceholderText("Ej: 8,12,17")
+        form.addRow("Horas *:", self.hours_input)
+
+        self.weekdays_input = QLineEdit()
+        self.weekdays_input.setPlaceholderText("LUNES,MIERCOLES,VIERNES")
+        form.addRow("Días de semana:", self.weekdays_input)
+
+        self.monthdays_input = QLineEdit()
+        self.monthdays_input.setPlaceholderText("Ej: 8,11,16,22,26")
+        form.addRow("Días del mes:", self.monthdays_input)
+
+        self.specific_date_input = QLineEdit()
+        self.specific_date_input.setPlaceholderText("YYYY-MM-DD")
+        form.addRow("Fecha específica:", self.specific_date_input)
+
+        self.start_date_input = QLineEdit()
+        self.start_date_input.setPlaceholderText("YYYY-MM-DD (opcional)")
+        form.addRow("Fecha inicio:", self.start_date_input)
+
+        self.end_date_input = QLineEdit()
+        self.end_date_input.setPlaceholderText("YYYY-MM-DD (opcional)")
+        form.addRow("Fecha fin:", self.end_date_input)
+
+        self.interval_input = QSpinBox()
+        self.interval_input.setRange(1, 23)
+        self.interval_input.setValue(3)
+        form.addRow("Intervalo:", self.interval_input)
+
+        self.reference_input = QLineEdit()
+        self.reference_input.setPlaceholderText("YYYY-MM-DDTHH:MM:SS")
+        form.addRow("Fecha de referencia:", self.reference_input)
+
+        self.order_input = QSpinBox()
+        self.order_input.setRange(0, 9999)
+        self.order_input.setValue(100)
+        form.addRow("Orden de ejecución:", self.order_input)
+
+        self.observation_input = QTextEdit()
+        self.observation_input.setMaximumHeight(70)
+        self.observation_input.setPlaceholderText("Nota opcional")
+        form.addRow("Observación:", self.observation_input)
+
+        root.addLayout(form)
+
+        warning = QLabel(
+            "Solo se permiten SP sin parámetros obligatorios sin valor predeterminado.\n"
+            "El Job ejecutará la programación en el horario más cercano disponible."
+        )
+        warning.setStyleSheet("color: #7A7268; font-size: 11px;")
+        warning.setWordWrap(True)
+        root.addWidget(warning)
+
+        root.addStretch()
+
+        button_row = QHBoxLayout()
+        button_row.addStretch()
+        save_btn = QPushButton("💾  Registrar programación")
+        save_btn.setObjectName("PrimaryButton")
+        save_btn.clicked.connect(self._on_save)
+        button_row.addWidget(save_btn)
+        cancel_btn = QPushButton("Cancelar")
+        cancel_btn.setObjectName("SecondaryButton")
+        cancel_btn.clicked.connect(self.reject)
+        button_row.addWidget(cancel_btn)
+        root.addLayout(button_row)
+
+        self._update_fields()
+
+    def _update_fields(self):
+        frequency = self.frequency_input.currentText()
+        self.weekdays_input.setEnabled(frequency == "SEMANAL")
+        self.monthdays_input.setEnabled(frequency == "MENSUAL")
+        self.specific_date_input.setEnabled(frequency == "FECHA_ESPECIFICA")
+        interval_enabled = frequency in ("CADA_N_DIAS", "CADA_N_HORAS")
+        self.interval_input.setEnabled(interval_enabled)
+        self.reference_input.setEnabled(interval_enabled)
+
+    def _on_save(self):
+        frequency = self.frequency_input.currentText()
+        hours = self.hours_input.text().strip()
+        weekdays = self.weekdays_input.text().strip().upper() if frequency == "SEMANAL" else ""
+        monthdays = self.monthdays_input.text().strip() if frequency == "MENSUAL" else ""
+        specific_date = self.specific_date_input.text().strip() if frequency == "FECHA_ESPECIFICA" else ""
+        interval = self.interval_input.value() if frequency in ("CADA_N_DIAS", "CADA_N_HORAS") else None
+        reference = self.reference_input.text().strip() if interval is not None else ""
+
+        if not hours:
+            QMessageBox.warning(self, "Campo requerido", "Ingresa al menos una hora.")
+            self.hours_input.setFocus()
+            return
+        if frequency == "SEMANAL" and not weekdays:
+            QMessageBox.warning(self, "Campo requerido", "Ingresa los días de la semana.")
+            self.weekdays_input.setFocus()
+            return
+        if frequency == "MENSUAL" and not monthdays:
+            QMessageBox.warning(self, "Campo requerido", "Ingresa los días del mes.")
+            self.monthdays_input.setFocus()
+            return
+        if frequency == "FECHA_ESPECIFICA" and not specific_date:
+            QMessageBox.warning(self, "Campo requerido", "Ingresa la fecha específica.")
+            self.specific_date_input.setFocus()
+            return
+        if frequency in ("CADA_N_DIAS", "CADA_N_HORAS") and not reference:
+            QMessageBox.warning(self, "Campo requerido", "Ingresa la fecha de referencia.")
+            self.reference_input.setFocus()
+            return
+
+        ok, message = self._svc.register_scheduled_process(
+            proceso_id=self._proceso_id,
+            frecuencia=frequency,
+            horas=hours,
+            dias_semana=weekdays,
+            dias_mes=monthdays,
+            fecha_especifica=specific_date,
+            fecha_inicio=self.start_date_input.text().strip(),
+            fecha_fin=self.end_date_input.text().strip(),
+            intervalo=interval,
+            fecha_referencia=reference,
+            orden_ejecucion=self.order_input.value(),
+            observacion=self.observation_input.toPlainText().strip(),
+        )
+
+        if ok:
+            QMessageBox.information(
+                self,
+                "Programación registrada",
+                f"✅ {message}",
+            )
+            self.accept()
+        else:
+            QMessageBox.critical(self, "Error al registrar", message)

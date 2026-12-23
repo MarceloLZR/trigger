@@ -141,6 +141,14 @@ class AdminProcessesView(QWidget):
         self.history_btn.clicked.connect(self._on_history)
         actions.addWidget(self.history_btn)
 
+        self.schedule_btn = QPushButton("🕑  Programar ejecución")
+        self.schedule_btn.setObjectName("SecondaryButton")
+        self.schedule_btn.setToolTip(
+            "Registra el SP seleccionado en el orquestador de ejecuciones automáticas."
+        )
+        self.schedule_btn.clicked.connect(self._on_schedule)
+        actions.addWidget(self.schedule_btn)
+
         actions.addStretch()
         root.addLayout(actions)
 
@@ -296,6 +304,26 @@ class AdminProcessesView(QWidget):
             return
         historia = self._svc.get_history(pid)
         dlg = ProcessHistoryDialog(pid, historia, parent=self)
+        dlg.exec()
+
+    def _on_schedule(self):
+        pid = self._selected_id()
+        if pid is None:
+            return
+        raw = self._svc.get_raw(pid)
+        if raw is None:
+            QMessageBox.warning(self, "Error", f"No se encontró el proceso '{pid}'.")
+            return
+        if not raw.get("sp_name"):
+            QMessageBox.warning(
+                self,
+                "Sin SP",
+                "El proceso seleccionado no tiene un SP asociado.",
+            )
+            return
+
+        from ui.views.process_wizard_dialog import ScheduleProcessDialog
+        dlg = ScheduleProcessDialog(self._svc, pid, raw, parent=self)
         dlg.exec()
 
 

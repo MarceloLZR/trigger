@@ -202,6 +202,21 @@ la pantalla **Administración de procesos**. La estructura de archivos anterior
 se conserva como formato de importación heredado, no como almacenamiento de
 ejecución.
 
+### Ejecuciones automáticas con el orquestador
+
+Desde **Administración de procesos**, selecciona un proceso y usa
+**Programar ejecución** para registrar su SP en `AUT.PROCESO` y
+`AUT.PROGRAMACION` mediante `AUT.SP_REGISTRAR_PROCESO`.
+
+Esta opción está limitada a procesos respaldados por SP sin parámetros
+obligatorios sin valor predeterminado. Las frecuencias admitidas son diario,
+semanal, días hábiles, fin de semana, mensual, primer/último día del mes,
+fecha específica y intervalos cada N días/horas.
+
+El servidor debe tener habilitado el Job que ejecuta
+`EXEC AUT.SP_ORQUESTADOR;` cada hora. La app solo registra la programación;
+no crea ni modifica el Job de SQL Server Agent.
+
 ### Ejemplo de `process.json`
 
 ```json

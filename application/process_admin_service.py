@@ -183,6 +183,82 @@ class ProcessAdminService:
         """Obtiene parámetros y SQL de un SP existente en la BD."""
         return self._repo.get_sp_info(sp_name)
 
+    def register_scheduled_process(
+        self,
+        proceso_id: str,
+        frecuencia: str,
+        horas: str,
+        dias_semana: str = "",
+        dias_mes: str = "",
+        fecha_especifica: str = "",
+        fecha_inicio: str = "",
+        fecha_fin: str = "",
+        intervalo: Optional[int] = None,
+        fecha_referencia: str = "",
+        orden_ejecucion: int = 100,
+        observacion: str = "",
+        usuario: Optional[str] = None,
+    ) -> tuple[bool, str]:
+        """Registra una programación horaria mediante AUT.SP_REGISTRAR_PROCESO."""
+        raw = self._repo.get_raw(proceso_id)
+        if raw is None:
+            return False, f"No se encontró el proceso '{proceso_id}'."
+
+        sp_name = (raw.get("sp_name") or "").strip()
+        if not sp_name:
+            return False, "El proceso no tiene un SP asociado."
+
+        if "." not in sp_name:
+            return False, f"El SP '{sp_name}' debe incluir su esquema, por ejemplo CRM.SP_PROCESO."
+
+        try:
+            config = json.loads(raw.get("config_json") or "{}")
+        except json.JSONDecodeError:
+            config = {}
+
+        required_params = [
+            p.get("name") or p.get("label") or "?"
+            for p in config.get("parameters", [])
+            if p.get("required", True) and p.get("default") in (None, "")
+        ]
+        if required_params:
+            return False, (
+                "Este proceso requiere parámetros manuales y no puede registrarse "
+                "para ejecución automática sin intervención:\n"
+                + ", ".join(required_params)
+            )
+
+        if frecuencia not in {
+            "DIARIO", "SEMANAL", "DIAS_HABILES", "FIN_SEMANA",
+            "MENSUAL", "PRIMER_DIA_MES", "ULTIMO_DIA_MES",
+            "FECHA_ESPECIFICA", "CADA_N_DIAS", "CADA_N_HORAS",
+        }:
+            return False, "La frecuencia seleccionada no es válida."
+
+        hours = [h.strip() for h in horas.split(",") if h.strip()]
+        if not hours:
+            return False, "Debes indicar al menos una hora."
+        if any(not h.isdigit() or not 0 <= int(h) <= 23 for h in hours):
+            return False, "Las horas deben ser enteros separados por comas entre 0 y 23."
+        normalized_hours = ",".join(str(int(h)) for h in sorted(set(int(h) for h in hours)))
+
+        return self._repo.register_scheduled_process(
+            nombre_proceso=raw["nombre"],
+            sp_name=sp_name,
+            frecuencia=frecuencia,
+            horas=normalized_hours,
+            dias_semana=dias_semana.strip(),
+            dias_mes=dias_mes.strip(),
+            fecha_especifica=fecha_especifica.strip(),
+            fecha_inicio=fecha_inicio.strip(),
+            fecha_fin=fecha_fin.strip(),
+            intervalo=intervalo,
+            fecha_referencia=fecha_referencia.strip(),
+            orden_ejecucion=orden_ejecucion,
+            observacion=observacion.strip(),
+            usuario=usuario,
+        )
+
     # ------------------------------------------------------------------
     # Migración desde archivos
     # ------------------------------------------------------------------
