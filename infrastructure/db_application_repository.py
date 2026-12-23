@@ -100,15 +100,43 @@ class DbApplicationRepository(IHistoryRepository, IWorkflowRepository):
         return datetime.fromisoformat(str(value))
 
     @staticmethod
+    def _parse_history_line(line: str, line_number: int) -> list[dict]:
+        decoder = json.JSONDecoder()
+        records = []
+        position = 0
+        while position < len(line):
+            while position < len(line) and line[position].isspace():
+                position += 1
+            if position == len(line):
+                break
+            try:
+                record, position = decoder.raw_decode(line, position)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"Línea {line_number}, columna {exc.colno}: {exc.msg}"
+                ) from exc
+            if not isinstance(record, dict):
+                raise ValueError(
+                    f"Línea {line_number}: cada registro debe ser un objeto JSON."
+                )
+            records.append(record)
+        return records
+
+    @staticmethod
     def _migration_key(kind: str, path: Path) -> str:
         source = f"{kind}|{path.resolve()}".encode("utf-8")
+        return hashlib.sha256(source).hexdigest()
+
+    @staticmethod
+    def _migration_marker_key(kind: str, path: Path) -> str:
+        source = f"migration-v2|{kind}|{path.resolve()}".encode("utf-8")
         return hashlib.sha256(source).hexdigest()
 
     def _was_migrated(self, kind: str, path: Path) -> bool:
         cursor = self._cm.get_connection().cursor()
         cursor.execute(
             "SELECT 1 FROM APP.MIGRACIONES_ARCHIVOS WHERE source_key = ?",
-            (self._migration_key(kind, path),),
+            (self._migration_marker_key(kind, path),),
         )
         return cursor.fetchone() is not None
 
@@ -119,90 +147,77 @@ class DbApplicationRepository(IHistoryRepository, IWorkflowRepository):
         import_rows: Callable[[Any, str], None],
     ) -> bool:
         source_key = self._migration_key(kind, path)
+        marker_key = self._migration_marker_key(kind, path)
         cursor = self._cm.get_connection().cursor()
-        cursor.execute("BEGIN TRANSACTION")
-        try:
-            cursor.execute(
-                "SELECT 1 FROM APP.MIGRACIONES_ARCHIVOS WITH (UPDLOCK, HOLDLOCK) "
-                "WHERE source_key = ?",
-                (source_key,),
-            )
-            if cursor.fetchone():
-                cursor.execute("COMMIT TRANSACTION")
-                return False
+        cursor.execute(
+            "SELECT 1 FROM APP.MIGRACIONES_ARCHIVOS WHERE source_key = ?",
+            (marker_key,),
+        )
+        if cursor.fetchone():
+            return False
 
-            import_rows(cursor, source_key)
-            cursor.execute(
-                "INSERT INTO APP.MIGRACIONES_ARCHIVOS (source_key, source_path) VALUES (?, ?)",
-                (source_key, str(path.resolve())[:1000]),
-            )
-            cursor.execute("COMMIT TRANSACTION")
-            return True
-        except Exception:
-            cursor.execute("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION")
-            raise
+        import_rows(cursor, source_key)
+        cursor.execute(
+            "IF NOT EXISTS (SELECT 1 FROM APP.MIGRACIONES_ARCHIVOS WHERE source_key = ?) "
+            "INSERT INTO APP.MIGRACIONES_ARCHIVOS (source_key, source_path) VALUES (?, ?)",
+            (marker_key, marker_key, str(path.resolve())[:1000]),
+        )
+        return True
 
     def record_execution(self, record: ExecutionRecord):
         record_data = record.to_dict()
         cursor = self._cm.get_connection().cursor()
-        cursor.execute("BEGIN TRANSACTION")
-        try:
-            cursor.execute(
-                """
+        cursor.execute(
+            """
+            BEGIN TRY
+                BEGIN TRANSACTION;
                 INSERT INTO APP.EJECUCIONES_HISTORIAL
                     (proceso_id, process_name, started_at, finished_at, duration_seconds,
                      row_count, status, error_message, parameters_json, export_options_json,
                      created_by)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    record.process_id,
-                    record.process_name,
-                    self._as_datetime(record_data["started_at"]),
-                    self._as_datetime(record_data["finished_at"]),
-                    record.duration_seconds,
-                    record.row_count,
-                    record.status.value,
-                    record.error_message or "",
-                    self._json(record.parameters_used),
-                    self._json(record.export_options),
-                    self._current_user,
-                ),
-            )
-            self._save_last_state(
-                cursor, record.process_id, record.parameters_used, record.export_options
-            )
-            cursor.execute("COMMIT TRANSACTION")
-        except Exception:
-            cursor.execute("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION")
-            raise
-
-    @staticmethod
-    def _save_last_state(
-        cursor,
-        process_id: str,
-        parameters: dict[str, Any],
-        export_options: dict[str, Any],
-    ):
-        cursor.execute(
-            """
-            IF EXISTS (SELECT 1 FROM APP.ULTIMOS_PARAMETROS WHERE proceso_id = ?)
-                UPDATE APP.ULTIMOS_PARAMETROS
-                SET parameters_json = ?, export_options_json = ?, updated_at = GETDATE()
-                WHERE proceso_id = ?
-            ELSE
-                INSERT INTO APP.ULTIMOS_PARAMETROS
-                    (proceso_id, parameters_json, export_options_json)
-                VALUES (?, ?, ?)
+                ;
+                IF EXISTS (
+                    SELECT 1 FROM APP.ULTIMOS_PARAMETROS WITH (UPDLOCK, HOLDLOCK)
+                    WHERE proceso_id = ?
+                )
+                BEGIN
+                    UPDATE APP.ULTIMOS_PARAMETROS
+                    SET parameters_json = ?, export_options_json = ?, updated_at = GETDATE()
+                    WHERE proceso_id = ?;
+                END
+                ELSE
+                BEGIN
+                    INSERT INTO APP.ULTIMOS_PARAMETROS
+                        (proceso_id, parameters_json, export_options_json)
+                    VALUES (?, ?, ?);
+                END
+                COMMIT TRANSACTION;
+            END TRY
+            BEGIN CATCH
+                IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+                THROW;
+            END CATCH;
             """,
             (
-                process_id,
-                DbApplicationRepository._json(parameters),
-                DbApplicationRepository._json(export_options),
-                process_id,
-                process_id,
-                DbApplicationRepository._json(parameters),
-                DbApplicationRepository._json(export_options),
+                record.process_id,
+                record.process_name,
+                self._as_datetime(record_data["started_at"]),
+                self._as_datetime(record_data["finished_at"]),
+                record.duration_seconds,
+                record.row_count,
+                record.status.value,
+                record.error_message or "",
+                self._json(record.parameters_used),
+                self._json(record.export_options),
+                self._current_user,
+                record.process_id,
+                self._json(record.parameters_used),
+                self._json(record.export_options),
+                record.process_id,
+                record.process_id,
+                self._json(record.parameters_used),
+                self._json(record.export_options),
             ),
         )
 
@@ -293,18 +308,23 @@ class DbApplicationRepository(IHistoryRepository, IWorkflowRepository):
         if history_file.is_file() and not self._was_migrated("history", history_file):
             try:
                 history_rows = []
-                with history_file.open("r", encoding="utf-8") as file:
+                extra_record_number = 0
+                with history_file.open("r", encoding="utf-8-sig") as file:
                     for line_number, line in enumerate(file, start=1):
                         if line.strip():
-                            try:
-                                history_rows.append((line_number, json.loads(line)))
-                            except json.JSONDecodeError as exc:
-                                raise ValueError(
-                                    f"Línea {line_number} inválida en {history_file}: {exc}"
-                                ) from exc
+                            records = self._parse_history_line(line, line_number)
+                            for record_index, record in enumerate(records):
+                                legacy_line = line_number
+                                if record_index > 0:
+                                    extra_record_number += 1
+                                    # Negative IDs preserve physical line IDs for prior imports.
+                                    legacy_line = -extra_record_number
+                                history_rows.append(
+                                    (line_number, legacy_line, record)
+                                )
 
                 def import_history(cursor, source_key):
-                    for line_number, record in history_rows:
+                    for line_number, legacy_line, record in history_rows:
                         started_at = self._as_datetime(record.get("started_at"))
                         if started_at is None:
                             raise ValueError(
@@ -312,6 +332,10 @@ class DbApplicationRepository(IHistoryRepository, IWorkflowRepository):
                             )
                         cursor.execute(
                             """
+                            IF NOT EXISTS (
+                                SELECT 1 FROM APP.EJECUCIONES_HISTORIAL
+                                WHERE legacy_source = ? AND legacy_line = ?
+                            )
                             INSERT INTO APP.EJECUCIONES_HISTORIAL
                                 (proceso_id, process_name, started_at, finished_at,
                                  duration_seconds, row_count, status, error_message,
@@ -320,6 +344,8 @@ class DbApplicationRepository(IHistoryRepository, IWorkflowRepository):
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
+                                source_key,
+                                legacy_line,
                                 record.get("process_id", ""),
                                 record.get("process_name", ""),
                                 started_at,
@@ -332,7 +358,7 @@ class DbApplicationRepository(IHistoryRepository, IWorkflowRepository):
                                 self._json(record.get("export_options", {})),
                                 self._current_user,
                                 source_key,
-                                line_number,
+                                legacy_line,
                             ),
                         )
 

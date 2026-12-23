@@ -261,6 +261,8 @@ El historial de ejecuciones y los últimos parámetros se guardan en
 heredados se importan una sola vez; la aplicación no los usa para lecturas
 ni escrituras normales. `config/settings.json` permanece local porque contiene
 los datos necesarios para establecer la conexión inicial a SQL Server.
+El historial acepta tanto un registro JSON por línea como varios objetos JSON
+concatenados en una línea.
 
 ## 9. Extensiones sugeridas (siguientes pasos)
 
